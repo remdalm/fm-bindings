@@ -11,6 +11,7 @@ documentation = "https://docs.rs/fm-bindings"
 readme = "README.md"
 keywords = ["apple", "ios", "macos", "ai", "llm"]
 categories = ["api-bindings", "os::macos-apis", "science"]
+exclude = ["/sandbox/"]
 
 [package.metadata.docs.rs]
 all-features = true
