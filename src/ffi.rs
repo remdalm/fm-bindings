@@ -1,143 +1,183 @@
-// FFI (Foreign Function Interface) layer for Swift FoundationModels integration
+// C ABI of the Swift bridge in swift/FoundationModelsFFI.swift.
 //
-// This module contains all C-ABI declarations for session management,
-// blocking and streaming response modes.
+// Every declaration here mirrors a `@_cdecl` function of the bridge, and the
+// constants mirror its status codes and availability values. Change both sides
+// together.
 
 use std::os::raw::{c_char, c_void};
 
-/// Opaque pointer to a Swift LanguageModelSession
-pub type SessionPtr = *mut c_void;
+/// Status codes the bridge reports (Swift `StatusCode`).
+pub mod status {
+    pub const OK: i32 = 0;
+    pub const CANCELLED: i32 = 1;
+    pub const EXCEEDED_CONTEXT_WINDOW_SIZE: i32 = 2;
+    pub const GUARDRAIL_VIOLATION: i32 = 3;
+    pub const REFUSAL: i32 = 4;
+    pub const RATE_LIMITED: i32 = 5;
+    pub const CONCURRENT_REQUESTS: i32 = 6;
+    pub const ASSETS_UNAVAILABLE: i32 = 7;
+    pub const UNSUPPORTED_LANGUAGE_OR_LOCALE: i32 = 8;
+    pub const UNSUPPORTED_GUIDE: i32 = 9;
+    pub const DECODING_FAILURE: i32 = 10;
+    pub const TIMEOUT: i32 = 11;
+    pub const UNSUPPORTED_CAPABILITY: i32 = 12;
+    pub const UNSUPPORTED_TRANSCRIPT_CONTENT: i32 = 13;
+    pub const TRANSCRIPT_MUTATION_WHILE_RESPONDING: i32 = 14;
+    pub const INVALID_SCHEMA: i32 = 15;
+    pub const UNSUPPORTED_OS: i32 = 17;
+}
 
-// Callback types with user_data for thread-safe state management
-// Must match Swift's @convention(c) signatures exactly
+/// Values of `fm_availability`.
+pub mod availability {
+    pub const AVAILABLE: i32 = 0;
+    pub const APPLE_INTELLIGENCE_NOT_ENABLED: i32 = 1;
+    pub const DEVICE_NOT_ELIGIBLE: i32 = 2;
+    pub const MODEL_NOT_READY: i32 = 3;
+}
 
-/// Called for each chunk during generation
-/// - chunk: null-terminated C string containing the chunk text
-/// - user_data: opaque pointer to user state
-pub type ChunkCallbackWithData = extern "C" fn(*const c_char, *mut c_void);
+/// Values of the `guardrails` arguments.
+pub mod guardrails {
+    pub const DEFAULT: i32 = 0;
+    pub const PERMISSIVE_CONTENT_TRANSFORMATIONS: i32 = 1;
+}
 
-/// Called when generation completes successfully
-/// - user_data: opaque pointer to user state
-pub type DoneCallbackWithData = extern "C" fn(*mut c_void);
+/// Values of the `sampling_mode` arguments.
+pub mod sampling {
+    pub const SYSTEM: i32 = 0;
+    pub const GREEDY: i32 = 1;
+    pub const TOP_K: i32 = 2;
+    pub const PROBABILITY_THRESHOLD: i32 = 3;
+}
 
-/// Called when an error occurs during generation
-/// - error: null-terminated C string containing error message
-/// - user_data: opaque pointer to user state
-pub type ErrorCallbackWithData = extern "C" fn(*const c_char, *mut c_void);
+/// Values of `fm_token_count`'s `kind`.
+pub mod token_count_kind {
+    pub const PROMPT: i32 = 0;
+    pub const INSTRUCTIONS: i32 = 1;
+}
 
-// External Swift Functions
-// These functions are implemented in Swift and exported via @_cdecl
+/// Values of `fm_session_create_from_entries`' roles.
+pub mod role {
+    pub const PROMPT: i32 = 0;
+    pub const RESPONSE: i32 = 1;
+}
 
-// Linking is configured by build.rs via cargo:rustc-link-lib/search directives.
+/// Text that extends the earlier chunks, or with `replace` the whole text so
+/// far: `(user_data, bytes, len, replace)`.
+pub type ChunkCallback = extern "C" fn(*mut c_void, *const u8, usize, bool);
+
+/// The request's success, its last callback:
+/// `(user_data, bytes, len, input_tokens, output_tokens)`, a count of -1 when
+/// unknown.
+pub type DoneCallback = extern "C" fn(*mut c_void, *const u8, usize, i64, i64);
+
+/// The request's failure, its last callback:
+/// `(user_data, status, message, message_len, context_size, token_count)`,
+/// a size of -1 when unknown.
+pub type ErrorCallback = extern "C" fn(*mut c_void, i32, *const u8, usize, i64, i64);
+
+/// A token count's result: `(user_data, count, status, message, message_len)`.
+pub type CountCallback = extern "C" fn(*mut c_void, i64, i32, *const u8, usize);
+
+// Linking is configured by build.rs.
 unsafe extern "C" {
-    // =========================================================================
-    // Availability
-    // =========================================================================
+    /// The on-device model's availability, one of the `availability` values
+    /// or any other value for an unavailability without a known reason.
+    pub fn fm_availability() -> i32;
 
-    /// Check if Foundation Model is available on this system
-    /// Returns true if the model is available, false otherwise
-    ///
-    /// This should be called before creating a session to fail-fast
-    /// if Apple Intelligence is not enabled or the system is unsupported
-    pub fn fm_check_availability() -> bool;
+    /// The on-device model's context window in tokens, or -1 when the bridge
+    /// was built with an SDK before 26.4.
+    pub fn fm_context_size() -> i64;
 
-    // =========================================================================
-    // Session Lifecycle
-    // =========================================================================
+    /// Counts the tokens of `text` (a `token_count_kind`), and reports once
+    /// through `on_count`, possibly on another thread.
+    pub fn fm_token_count(
+        kind: i32,
+        text: *const c_char,
+        user_data: *mut c_void,
+        on_count: CountCallback,
+    );
 
-    /// Create a new LanguageModelSession with optional instructions
-    ///
-    /// - instructions: null-terminated C string for system instructions, or NULL for none
-    /// - Returns: opaque session pointer, or NULL on failure
-    ///
-    /// The caller owns the returned session and must call fm_destroy_session to free it.
-    pub fn fm_create_session(instructions: *const c_char) -> SessionPtr;
+    /// A new request handle, owned by the caller until `fm_request_release`.
+    pub fn fm_request_create() -> *mut c_void;
 
-    /// Create a new LanguageModelSession from a serialized transcript
-    ///
-    /// This restores a previous session state, including instructions and conversation history.
-    /// Use this to resume conversations across app launches.
-    ///
-    /// - transcript_json: null-terminated JSON string from fm_get_transcript_json
-    /// - Returns: opaque session pointer, or NULL on failure
-    ///
-    /// The caller owns the returned session and must call fm_destroy_session to free it.
-    pub fn fm_create_session_from_transcript(transcript_json: *const c_char) -> SessionPtr;
+    /// Cancels a request. A request cancelled before it starts never starts.
+    pub fn fm_request_cancel(request: *mut c_void);
 
-    /// Destroy a session and free its resources
-    ///
-    /// - session: session pointer from fm_create_session or fm_create_session_from_transcript
-    ///
-    /// After this call, the session pointer is invalid and must not be used.
-    pub fn fm_destroy_session(session: SessionPtr);
+    /// Releases the caller's reference to a request.
+    pub fn fm_request_release(request: *mut c_void);
 
-    // =========================================================================
-    // Transcript
-    // =========================================================================
+    /// A session with optional instructions, or NULL.
+    pub fn fm_session_create(instructions: *const c_char, guardrails: i32) -> *mut c_void;
 
-    /// Get the current session transcript as JSON
-    ///
-    /// - session: session pointer
-    /// - Returns: null-terminated JSON string, or NULL on failure
-    ///
-    /// The caller owns the returned string and must call fm_free_string to free it.
-    /// The JSON can be passed to fm_create_session_from_transcript to restore the session.
-    pub fn fm_get_transcript_json(session: SessionPtr) -> *mut c_char;
+    /// A session from transcript JSON, or NULL with a description in
+    /// `out_message` that the caller frees with `fm_free_string`.
+    pub fn fm_session_create_from_transcript_json(
+        transcript_json: *const c_char,
+        guardrails: i32,
+        out_message: *mut *mut c_char,
+    ) -> *mut c_void;
 
-    /// Free a string allocated by the Swift side
-    ///
-    /// - ptr: string pointer from fm_get_transcript_json, or NULL (no-op)
+    /// A session from optional instructions and `count` history entries, or
+    /// NULL for an invalid role or a NULL text.
+    pub fn fm_session_create_from_entries(
+        instructions: *const c_char,
+        roles: *const i32,
+        texts: *const *const c_char,
+        count: isize,
+        guardrails: i32,
+    ) -> *mut c_void;
+
+    /// Releases a session.
+    pub fn fm_session_release(session: *mut c_void);
+
+    /// The session's transcript JSON, or NULL with a description in
+    /// `out_message`. The caller frees both with `fm_free_string`.
+    pub fn fm_session_transcript_json(
+        session: *mut c_void,
+        out_message: *mut *mut c_char,
+    ) -> *mut c_char;
+
+    /// Frees a string the bridge returned. NULL is a no-op.
     pub fn fm_free_string(ptr: *mut c_char);
 
-    // =========================================================================
-    // Response Generation
-    // =========================================================================
-
-    /// Generate a complete response (blocking mode)
-    ///
-    /// Waits for the entire response before returning via callbacks.
-    /// The session transcript is updated with the prompt and response.
-    ///
-    /// - session: session pointer
-    /// - prompt: null-terminated C string
-    /// - user_data: opaque pointer passed to all callbacks
-    /// - on_chunk: called for each chunk generated (may be called multiple times)
-    /// - on_done: called when generation completes successfully
-    /// - on_error: called if error occurs (mutually exclusive with on_done)
-    pub fn fm_session_response(
-        session: SessionPtr,
+    /// Starts a complete response. Reports through `on_done` or `on_error`,
+    /// exactly once, possibly on another thread.
+    pub fn fm_session_respond(
+        session: *mut c_void,
+        request: *mut c_void,
         prompt: *const c_char,
+        sampling_mode: i32,
+        top_k: isize,
+        probability_threshold: f64,
+        has_seed: bool,
+        seed: u64,
+        has_temperature: bool,
+        temperature: f64,
+        maximum_response_tokens: isize,
+        json_schema: *const c_char,
+        include_schema_in_prompt: bool,
         user_data: *mut c_void,
-        on_chunk: ChunkCallbackWithData,
-        on_done: DoneCallbackWithData,
-        on_error: ErrorCallbackWithData,
+        on_done: DoneCallback,
+        on_error: ErrorCallback,
     );
 
-    /// Start streaming a response
-    ///
-    /// Returns immediately and delivers chunks via callbacks as they are generated.
-    /// The session transcript is updated with the prompt and response.
-    ///
-    /// - session: session pointer
-    /// - prompt: null-terminated C string
-    /// - user_data: opaque pointer passed to all callbacks
-    /// - on_chunk: called for each chunk as it arrives
-    /// - on_done: called when stream completes successfully
-    /// - on_error: called if error occurs (mutually exclusive with on_done)
+    /// Starts a streamed response. Reports chunks through `on_chunk`, then
+    /// exactly one of `on_done` or `on_error`, possibly on another thread.
     pub fn fm_session_stream(
-        session: SessionPtr,
+        session: *mut c_void,
+        request: *mut c_void,
         prompt: *const c_char,
+        sampling_mode: i32,
+        top_k: isize,
+        probability_threshold: f64,
+        has_seed: bool,
+        seed: u64,
+        has_temperature: bool,
+        temperature: f64,
+        maximum_response_tokens: isize,
         user_data: *mut c_void,
-        on_chunk: ChunkCallbackWithData,
-        on_done: DoneCallbackWithData,
-        on_error: ErrorCallbackWithData,
+        on_chunk: ChunkCallback,
+        on_done: DoneCallback,
+        on_error: ErrorCallback,
     );
-
-    /// Cancel the current streaming response on a session
-    ///
-    /// - session: session pointer
-    ///
-    /// Safe to call even if no stream is active.
-    /// After cancellation, the stream will complete with tokens received so far.
-    pub fn fm_session_cancel_stream(session: SessionPtr);
 }

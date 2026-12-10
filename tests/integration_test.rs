@@ -19,20 +19,25 @@
 //! cargo test --target aarch64-apple-ios-sim
 //! ```
 
-use fm_bindings::{LanguageModelSession, Result};
+use fm_bindings::{
+    Availability, CancellationToken, ErrorKind, GenerationOptions, Guardrails, HistoryEntry,
+    LanguageModelSession, Result, Sampling, SessionConfig, StreamEvent,
+};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+const LONG_PROMPT: &str = "Write a very long essay about the history of computing.";
+
+#[test]
+fn test_model_is_available() {
+    assert_eq!(fm_bindings::availability(), Availability::Available);
+}
+
 #[test]
 fn test_session_without_instructions() -> Result<()> {
     let session = LanguageModelSession::new()?;
-    let prompt = "What is 2+2?";
-
-    println!("Testing session without instructions: {}", prompt);
-
-    let response = session.response(prompt)?;
-
+    let response = session.response("What is 2+2?")?;
     println!("Response: {}", response);
     assert!(!response.is_empty(), "Response should not be empty");
     Ok(())
@@ -43,11 +48,8 @@ fn test_session_with_instructions() -> Result<()> {
     let session = LanguageModelSession::with_instructions(
         "You are a helpful math tutor. Always explain your reasoning step by step.",
     )?;
-    let prompt = "What is 15% of 80?";
-
-    let response = session.response(prompt)?;
+    let response = session.response("What is 15% of 80?")?;
     assert!(!response.is_empty(), "Response should not be empty");
-
     Ok(())
 }
 
@@ -56,148 +58,329 @@ fn test_multi_turn_conversation() -> Result<()> {
     let session = LanguageModelSession::with_instructions(
         "You are a helpful assistant. Remember context from previous messages.",
     )?;
-
-    // First turn
     let response1 = session.response("My name is Alice.")?;
     assert!(!response1.is_empty());
-
-    // Second turn - should remember the name
     let response2 = session.response("What is my name?")?;
-    assert!(!response2.is_empty());
     println!("Turn 2 response: {}", response2);
+    assert!(response2.contains("Alice"));
+    Ok(())
+}
 
+#[test]
+fn test_session_from_history() -> Result<()> {
+    let session = LanguageModelSession::with_config(&SessionConfig {
+        instructions: Some("You are a helpful assistant.".into()),
+        history: vec![
+            HistoryEntry::Prompt("My favourite colour is teal.".into()),
+            HistoryEntry::Response("Teal is a lovely colour!".into()),
+        ],
+        guardrails: Guardrails::Default,
+    })?;
+
+    let json = session.transcript_json()?;
+    assert!(json.contains("My favourite colour is teal."));
+    assert!(json.contains("Teal is a lovely colour!"));
+
+    let response = session.response("What is my favourite colour? Answer in one word.")?;
+    println!("History response: {}", response);
+    assert!(response.to_lowercase().contains("teal"));
     Ok(())
 }
 
 #[test]
 fn test_transcript_persistence() -> Result<()> {
-    // Create first session and have a conversation
     let session1 = LanguageModelSession::with_instructions("You are a helpful assistant.")?;
     let _ = session1.response("Remember the number 42.")?;
 
-    // Get transcript JSON
     let transcript_json = session1.transcript_json()?;
     assert!(
         !transcript_json.is_empty(),
         "Transcript should not be empty"
     );
 
-    // Create second session from transcript
     let session2 = LanguageModelSession::from_transcript_json(&transcript_json)?;
-
-    // The new session should have context from the previous conversation
     let response = session2.response("What number did I ask you to remember?")?;
-    assert!(!response.is_empty());
     println!("Restored session response: {}", response);
-
+    assert!(response.contains("42"));
     Ok(())
 }
 
 #[test]
-fn test_streaming_response() -> Result<()> {
+fn test_invalid_transcript_reports_the_decoder_error() {
+    let error = LanguageModelSession::from_transcript_json("{\"not\": \"a transcript\"}")
+        .expect_err("an invalid transcript must not create a session");
+    assert_eq!(error.kind(), ErrorKind::InvalidTranscript);
+    assert!(
+        error.detail().is_some(),
+        "the decoder's description is kept"
+    );
+}
+
+#[test]
+fn test_streaming_events_add_up_to_the_response() -> Result<()> {
     let session = LanguageModelSession::new()?;
-    let prompt = "Count from 1 to 5";
+    let mut rebuilt = String::new();
+    let mut events = 0;
 
-    // Track chunks received
-    let chunks = Arc::new(Mutex::new(Vec::new()));
-    let chunks_clone = Arc::clone(&chunks);
-
-    // Stream response and collect chunks
-    session.stream_response(prompt, move |chunk| {
-        let mut chunks_vec = chunks_clone.lock().unwrap();
-        chunks_vec.push(chunk.to_string());
-        println!("Received chunk: {:?}", chunk);
+    let text = session.stream_response("Count from 1 to 5", |event| {
+        events += 1;
+        event.apply_to(&mut rebuilt);
     })?;
 
-    // Verify we received chunks
-    let collected_chunks = chunks.lock().unwrap();
-    assert!(
-        !collected_chunks.is_empty(),
-        "Should have received at least one chunk"
-    );
-
-    println!("Total chunks received: {}", collected_chunks.len());
-
-    // Verify the complete response is meaningful
-    let full_response: String = collected_chunks.join("");
-    assert!(
-        !full_response.is_empty(),
-        "Complete response should not be empty"
-    );
-
-    println!("Full response: {}", full_response);
-
+    println!("Events: {}, text: {}", events, text);
+    assert!(events > 0, "Should have received at least one event");
+    assert!(!text.is_empty());
+    assert_eq!(rebuilt, text, "the events must add up to the returned text");
     Ok(())
 }
 
 #[test]
-fn test_cancel_streaming_response() -> Result<()> {
+fn test_streaming_non_latin_text_is_not_garbled() -> Result<()> {
+    // Japanese: Apple Intelligence supports it on every OS the crate supports,
+    // and every character is a 3-byte UTF-8 sequence.
+    let session = LanguageModelSession::new()?;
+    let mut rebuilt = String::new();
+    let text = session.stream_response(
+        "日本の首都はどこですか？日本語で答えてください。",
+        |event| event.apply_to(&mut rebuilt),
+    )?;
+    assert_eq!(rebuilt, text);
+    assert!(
+        !text.contains('\u{FFFD}'),
+        "no replacement characters: {text}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cancel_from_the_streaming_callback() -> Result<()> {
+    let session = LanguageModelSession::with_instructions("Write very long, detailed responses.")?;
+    let cancel = CancellationToken::new();
+    let callback_cancel = cancel.clone();
+    let mut events = 0;
+
+    let result =
+        session
+            .request(LONG_PROMPT)
+            .cancellation(&cancel)
+            .stream(|_event: StreamEvent<'_>| {
+                events += 1;
+                if events == 3 {
+                    callback_cancel.cancel();
+                }
+            });
+
+    let error = result.expect_err("a cancelled stream must fail");
+    assert_eq!(error.kind(), ErrorKind::Cancelled);
+    assert!(cancel.is_cancelled());
+    // The cancel reached the running request: the bridge checks it before it
+    // delivers each snapshot, and the third callback set it.
+    assert_eq!(events, 3, "no event may follow the cancel");
+
+    // The session accepts a new request after a cancelled one.
+    let response = session.response("Say hello.")?;
+    assert!(!response.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_cancel_from_another_thread() -> Result<()> {
     let session = Arc::new(LanguageModelSession::with_instructions(
         "Write very long, detailed responses.",
     )?);
-    let prompt = "Write a very long essay about the history of computing.";
+    let cancel = CancellationToken::new();
+    let events = Arc::new(Mutex::new(0usize));
 
-    let chunks = Arc::new(Mutex::new(Vec::new()));
-    let chunks_clone = Arc::clone(&chunks);
-    let cancel_triggered = Arc::new(Mutex::new(false));
-    let cancel_flag = Arc::clone(&cancel_triggered);
-
-    // Clone session for the spawned thread
-    let session_for_stream = Arc::clone(&session);
-
-    let stream_handle = thread::spawn(move || {
-        session_for_stream.stream_response(prompt, move |chunk| {
-            let mut chunks_vec = chunks_clone.lock().unwrap();
-            chunks_vec.push(chunk.to_string());
-            println!("{}", chunk);
-
-            // After receiving a few chunks, signal to cancel
-            if chunks_vec.len() == 3 {
-                let mut cancel = cancel_flag.lock().unwrap();
-                *cancel = true;
-            }
-        })
+    let stream_session = Arc::clone(&session);
+    let stream_cancel = cancel.clone();
+    let stream_events = Arc::clone(&events);
+    let stream = thread::spawn(move || {
+        stream_session
+            .request(LONG_PROMPT)
+            .cancellation(&stream_cancel)
+            .stream(move |_event| *stream_events.lock().unwrap() += 1)
     });
 
-    // Poll for cancellation trigger
-    for _ in 0..50 {
-        thread::sleep(Duration::from_millis(100));
-
-        let should_cancel = *cancel_triggered.lock().unwrap();
-        if should_cancel {
-            println!("Cancelling stream after receiving chunks...");
-            session.cancel_stream();
+    for _ in 0..100 {
+        if *events.lock().unwrap() >= 3 {
             break;
         }
+        thread::sleep(Duration::from_millis(100));
     }
+    cancel.cancel();
+    let events_at_cancel = *events.lock().unwrap();
 
-    // Wait for stream thread to complete
-    let _ = stream_handle.join();
-
-    let collected_chunks = chunks.lock().unwrap();
-    println!("Chunks received before cancel: {}", collected_chunks.len());
-
+    let error = stream
+        .join()
+        .unwrap()
+        .expect_err("a cancelled stream must fail");
+    assert_eq!(error.kind(), ErrorKind::Cancelled);
+    // The cancel reached the running request: only a snapshot that passed the
+    // bridge's check just before the cancel may still arrive.
+    let events_after = *events.lock().unwrap();
+    assert!(
+        events_after <= events_at_cancel + 1,
+        "{events_after} events after the cancel at {events_at_cancel}"
+    );
     Ok(())
+}
+
+#[test]
+fn test_a_cancelled_token_starts_nothing() -> Result<()> {
+    let session = LanguageModelSession::new()?;
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let mut events = 0;
+
+    let error = session
+        .request("Say hello.")
+        .cancellation(&cancel)
+        .stream(|_event| events += 1)
+        .expect_err("a cancelled token must refuse the request");
+    assert_eq!(error.kind(), ErrorKind::Cancelled);
+    assert_eq!(events, 0);
+
+    let json = session.transcript_json()?;
+    assert!(
+        !json.contains("Say hello."),
+        "the prompt never reached the session"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_a_panicking_callback_resumes_on_the_caller() -> Result<()> {
+    let session = LanguageModelSession::new()?;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        session.stream_response(LONG_PROMPT, |_event| panic!("callback panic"))
+    }));
+    let payload = result.expect_err("the callback's panic must reach the caller");
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"callback panic"));
+
+    // The session accepts a new request after the cancelled one.
+    let response = session.response("Say hello.")?;
+    assert!(!response.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_greedy_sampling_is_deterministic() -> Result<()> {
+    let options = GenerationOptions {
+        maximum_response_tokens: Some(60),
+        ..GenerationOptions::greedy()
+    };
+    let prompt = "Name three primary colours.";
+    let first = LanguageModelSession::new()?
+        .request(prompt)
+        .options(options)
+        .respond()?;
+    let second = LanguageModelSession::new()?
+        .request(prompt)
+        .options(options)
+        .respond()?;
+    assert_eq!(first.text, second.text);
+    Ok(())
+}
+
+#[test]
+fn test_seeded_top_k_sampling_responds() -> Result<()> {
+    let response = LanguageModelSession::new()?
+        .request("Suggest a name for a cat.")
+        .options(GenerationOptions {
+            sampling: Some(Sampling::TopK {
+                k: 20,
+                seed: Some(42),
+            }),
+            temperature: Some(0.8),
+            maximum_response_tokens: Some(40),
+        })
+        .respond()?;
+    assert!(!response.text.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_json_schema_guides_the_output() -> Result<()> {
+    let schema = r#"{
+        "title": "Answer",
+        "type": "object",
+        "properties": { "sum": { "type": "integer" } },
+        "required": ["sum"],
+        "additionalProperties": false,
+        "x-order": ["sum"]
+    }"#;
+    let response = LanguageModelSession::new()?
+        .request("What is 2 + 3?")
+        .options(GenerationOptions::greedy())
+        .json_schema(schema)
+        .respond()?;
+    println!("Guided JSON: {}", response.text);
+    let compact: String = response.text.split_whitespace().collect();
+    assert!(compact.starts_with('{'), "{}", response.text);
+    assert!(compact.contains("\"sum\":5"), "{}", response.text);
+    Ok(())
+}
+
+#[test]
+fn test_invalid_json_schema_is_reported() -> Result<()> {
+    let error = LanguageModelSession::new()?
+        .request("Hello")
+        .json_schema("not a schema")
+        .respond()
+        .expect_err("an invalid schema must fail");
+    assert_eq!(error.kind(), ErrorKind::InvalidSchema);
+    Ok(())
+}
+
+#[test]
+fn test_a_schema_cannot_stream() -> Result<()> {
+    let error = LanguageModelSession::new()?
+        .request("Hello")
+        .json_schema("{}")
+        .stream(|_event| {})
+        .expect_err("a schema request must not stream");
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
+    Ok(())
+}
+
+#[test]
+fn test_permissive_guardrails_create_a_session() -> Result<()> {
+    let session = LanguageModelSession::with_config(&SessionConfig {
+        guardrails: Guardrails::PermissiveContentTransformations,
+        ..SessionConfig::default()
+    })?;
+    let response = session.response("Summarize: the cat sat on the mat.")?;
+    assert!(!response.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_context_size_and_token_counts() {
+    // Both need the 26.4 SDK; token counting also needs macOS 26.4 or iOS 26.4.
+    if let Some(size) = fm_bindings::context_size() {
+        assert!(size > 0);
+        match fm_bindings::prompt_token_count("Hello, world!") {
+            Ok(count) => assert!(count > 0 && count < size),
+            Err(error) => assert_eq!(error.kind(), ErrorKind::UnsupportedOs),
+        }
+        match fm_bindings::instructions_token_count("You are a helpful assistant.") {
+            Ok(count) => assert!(count > 0 && count < size),
+            Err(error) => assert_eq!(error.kind(), ErrorKind::UnsupportedOs),
+        }
+    }
 }
 
 #[test]
 fn test_empty_prompt_error() -> Result<()> {
     let session = LanguageModelSession::new()?;
 
-    // Test blocking response with empty prompt
-    let result = session.response("");
-    assert!(
-        result.is_err(),
-        "Empty prompt should return an error for blocking response"
-    );
+    let error = session.response("").expect_err("an empty prompt must fail");
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
 
-    // Test streaming response with empty prompt
-    let result = session.stream_response("", |_| {});
-    assert!(
-        result.is_err(),
-        "Empty prompt should return an error for streaming response"
-    );
-
+    let error = session
+        .stream_response("", |_| {})
+        .expect_err("an empty prompt must fail");
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
     Ok(())
 }
 
@@ -207,16 +390,11 @@ fn test_transcript_json_format() -> Result<()> {
     let _ = session.response("Hello")?;
 
     let json = session.transcript_json()?;
-
-    // Verify it's valid JSON
     assert!(
         json.starts_with('[') || json.starts_with('{'),
         "Transcript should be valid JSON"
     );
-
     assert!(json.contains("Hello"));
-
     println!("JSON: {}", json);
-
     Ok(())
 }

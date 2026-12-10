@@ -4,7 +4,7 @@
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const DEFAULT_MACOS_RUST_DEPLOYMENT_TARGET: &str = "11.0";
@@ -12,6 +12,111 @@ const DEFAULT_MACOS_RUST_DEPLOYMENT_TARGET: &str = "11.0";
 fn parse_major_version(version: &str) -> Option<u32> {
     let major = version.trim().split('.').next()?;
     major.parse().ok()
+}
+
+/// The SDK the bridge builds against: `SDKROOT` when it names an SDK for the
+/// target's platform, as rustc's own link does, so the bridge and the final
+/// link use the same SDK; otherwise the SDK `xcrun --sdk <sdk_name>` picks.
+///
+/// rustc checks only that the path lies in no other platform's directory. A
+/// Command Line Tools SDK such as `/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk`
+/// lies in none, so an iOS SDK must also be named for its platform
+/// (`iPhoneOS26.0.sdk`, `iPhoneSimulator.sdk`).
+fn sdk_selector(sdk_name: &str) -> String {
+    if let Ok(root) = env::var("SDKROOT") {
+        let other_platforms: &[&str] = match sdk_name {
+            "iphoneos" => &["iPhoneSimulator.platform", "MacOSX.platform"],
+            "iphonesimulator" => &["iPhoneOS.platform", "MacOSX.platform"],
+            _ => &[
+                "iPhoneOS.platform",
+                "iPhoneSimulator.platform",
+                "AppleTVOS.platform",
+                "AppleTVSimulator.platform",
+                "WatchOS.platform",
+                "WatchSimulator.platform",
+                "XROS.platform",
+                "XRSimulator.platform",
+            ],
+        };
+        let path = Path::new(&root);
+        let named_for_platform = sdk_name == "macosx"
+            || path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.to_ascii_lowercase().starts_with(sdk_name));
+        if path.is_absolute()
+            && named_for_platform
+            && path != Path::new("/")
+            && path.exists()
+            && !other_platforms
+                .iter()
+                .any(|platform| root.contains(platform))
+        {
+            return root;
+        }
+    }
+    sdk_name.to_string()
+}
+
+/// What `xcrun --sdk <selector> <query>` prints, trimmed.
+fn xcrun_sdk_query(selector: &str, query: &str) -> Option<String> {
+    let output = Command::new("xcrun")
+        .args(["--sdk", selector, query])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The `SDKSettings.json` of the versioned SDK beside `sdk_path`, for example
+/// `MacOSX26.5.sdk` beside `MacOSX.sdk`, named by `major.minor` or by the
+/// version text `xcrun` printed. An update of Xcode.app that changes the SDK
+/// version removes it, which makes Cargo rerun this script. A Command Line
+/// Tools update keeps the previous major's SDK, so it does not.
+fn versioned_sdk_settings(
+    sdk_path: &str,
+    version: (u32, u32),
+    version_text: &str,
+) -> Option<PathBuf> {
+    let path = Path::new(sdk_path);
+    let name = path.file_name()?.to_str()?.strip_suffix(".sdk")?;
+    let platform = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let sdks = path.parent()?;
+    [
+        format!("{}.{}", version.0, version.1),
+        version_text.to_string(),
+    ]
+    .iter()
+    .map(|version| {
+        sdks.join(format!("{platform}{version}.sdk"))
+            .join("SDKSettings.json")
+    })
+    .find(|settings| settings.exists())
+}
+
+fn parse_major_minor(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.trim().split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().map_or(Some(0), |minor| minor.parse().ok())?;
+    Some((major, minor))
+}
+
+/// The Swift compilation conditions the bridge gates newer APIs on, for an SDK
+/// version.
+fn sdk_conditions(version: (u32, u32)) -> Vec<&'static str> {
+    let mut conditions = Vec::new();
+    if version >= (26, 4) {
+        // `SystemLanguageModel.contextSize` and `tokenCount(for:)`.
+        conditions.push("FM_SDK_26_4");
+    }
+    if version >= (27, 0) {
+        // The 27 error types, `Response.usage`, and `GenerationOptions.samplingMode`.
+        conditions.push("FM_SDK_27");
+    }
+    conditions
 }
 
 fn rustc_deployment_target(target: &str) -> Option<String> {
@@ -40,6 +145,10 @@ fn rustc_deployment_target(target: &str) -> Option<String> {
 }
 
 fn main() {
+    // Setting or unsetting DOCS_RS must rerun this script, or Cargo reuses an
+    // output without the bridge's link lines.
+    println!("cargo:rerun-if-env-changed=DOCS_RS");
+
     // Skip Swift compilation when building docs on docs.rs
     // docs.rs builds in a Linux container without Swift toolchain
     if env::var("DOCS_RS").is_ok() {
@@ -51,6 +160,9 @@ fn main() {
     println!("cargo:rerun-if-changed=swift/");
     println!("cargo:rerun-if-env-changed=IPHONEOS_DEPLOYMENT_TARGET");
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+    // The SDK decides which APIs the bridge compiles in.
+    println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+    println!("cargo:rerun-if-env-changed=SDKROOT");
 
     // Get target information
     let target = env::var("TARGET").expect("TARGET environment variable not set by cargo");
@@ -58,7 +170,12 @@ fn main() {
 
     // Detect platform
     let is_ios = target.contains("apple-ios");
-    let is_ios_simulator = is_ios && target.contains("sim");
+    // rustc treats `x86_64-apple-ios` as a simulator target, as it does every
+    // `-sim` target: its target ABI is `sim`.
+    let is_ios_simulator = is_ios
+        && (env::var("CARGO_CFG_TARGET_ABI").as_deref() == Ok("sim")
+            || target.ends_with("-sim")
+            || target == "x86_64-apple-ios");
     let is_ios_device = is_ios && !is_ios_simulator;
     let is_macos = target.contains("apple-darwin");
 
@@ -199,24 +316,51 @@ Set {} to 26.0 or higher.",
     cmd.args(["-framework", "Foundation", "-framework", "FoundationModels"]);
 
     // Add SDK flag for Apple SDKs
-    let sdk_path = if let Some(sdk_name) = sdk_name {
-        let sdk_output = Command::new("xcrun")
-            .args(["--sdk", sdk_name, "--show-sdk-path"])
-            .output()
-            .expect("Failed to execute xcrun. Make sure Xcode command line tools are installed.");
-        if !sdk_output.status.success() {
+    let selector = sdk_name.map(sdk_selector);
+    let sdk_path = if let (Some(sdk_name), Some(selector)) = (sdk_name, selector.as_deref()) {
+        let sdk_path = xcrun_sdk_query(selector, "--show-sdk-path").unwrap_or_else(|| {
             panic!(
-                "Failed to locate SDK {} via xcrun (status: {}).",
-                sdk_name, sdk_output.status
-            );
+                "Failed to locate SDK {} via xcrun. Make sure Xcode command line tools are installed.",
+                selector
+            )
+        });
+        cmd.args(["-sdk", &sdk_path]);
+
+        let version_text = xcrun_sdk_query(selector, "--show-sdk-version");
+        let version = version_text.as_deref().and_then(parse_major_minor);
+        match version {
+            Some(version) => {
+                let conditions = sdk_conditions(version);
+                for condition in &conditions {
+                    cmd.args(["-D", condition]);
+                }
+                println!(
+                    "cargo:warning=Building the bridge against {} SDK {}.{} with {}",
+                    sdk_name,
+                    version.0,
+                    version.1,
+                    if conditions.is_empty() {
+                        "the 26.0 API only".to_string()
+                    } else {
+                        conditions.join(", ")
+                    }
+                );
+            }
+            None => println!(
+                "cargo:warning=Could not read the {} SDK version; building the bridge with the 26.0 API only.",
+                sdk_name
+            ),
         }
-        let sdk_path = String::from_utf8_lossy(&sdk_output.stdout);
-        let sdk_path = sdk_path.trim();
-        if sdk_path.is_empty() {
-            panic!("xcrun returned an empty SDK path for {}.", sdk_name);
+        if let (Some(version), Some(version_text)) = (version, version_text.as_deref()) {
+            match versioned_sdk_settings(&sdk_path, version, version_text) {
+                Some(settings) => println!("cargo:rerun-if-changed={}", settings.display()),
+                None => println!(
+                    "cargo:warning=No versioned SDK beside {}; run `cargo clean -p fm-bindings` after updating Xcode.",
+                    sdk_path
+                ),
+            }
         }
-        cmd.args(["-sdk", sdk_path]);
-        Some(sdk_path.to_string())
+        Some(sdk_path)
     } else {
         None
     };
@@ -281,8 +425,8 @@ Set {} to 26.0 or higher.",
         let obj_path_str = obj_path_str.expect("Object output path contains invalid UTF-8");
 
         let mut libtool = Command::new("xcrun");
-        if let Some(sdk_name) = sdk_name {
-            libtool.args(["--sdk", sdk_name]);
+        if let Some(selector) = selector.as_deref() {
+            libtool.args(["--sdk", selector]);
         }
         libtool.args(["libtool", "-static", "-o", lib_path_str, obj_path_str]);
 

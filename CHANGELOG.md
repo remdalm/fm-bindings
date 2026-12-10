@@ -2,6 +2,36 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.0] - Unreleased
+
+### Added
+
+- **Generation options**: `GenerationOptions` with greedy, top-k, or top-p `Sampling` (with an optional seed), temperature, and a response-token limit, through `session.request(prompt).options(..)`
+- **Guided generation**: `Request::json_schema` constrains the output to a JSON schema (the JSON form of `GenerationSchema`) and returns the generated content as JSON
+- **Guardrails**: `Guardrails::PermissiveContentTransformations` through `SessionConfig` or `from_transcript_json_with_guardrails`
+- **Cancellation**: `CancellationToken` cancels requests from any thread; a cancel that arrives before the request starts is kept, and the request never reaches the model
+- **Typed history**: `LanguageModelSession::with_config` builds the transcript from instructions and `HistoryEntry` turns, without hand-written transcript JSON
+- **Model information**: `availability()` with an `UnavailableReason`, `context_size()` (26.4 SDK), and `prompt_token_count()` / `instructions_token_count()` (26.4 SDK and OS)
+- **Usage**: `Response::usage` reports the input and output tokens of a request that does not stream, on a 27 OS with a bridge built with SDK 27
+- **SDK detection**: `build.rs` reads the SDK version (honoring `SDKROOT` as rustc's link does) and compiles in the 26.4 and 27 APIs only when the SDK declares them; it reruns when an update of Xcode.app replaces that SDK version (after a Command Line Tools update, run `cargo clean -p fm-bindings`)
+- **27 errors**: on a 27 OS, a bridge built with SDK 27 maps the 27 error types (`LanguageModelError`, `LanguageModelSession.Error`, `SystemLanguageModel.Error`, `GeneratedContent.ParsingError`) onto `ErrorKind`, adding `Timeout`, `UnsupportedCapability`, `UnsupportedTranscriptContent`, `TranscriptMutationWhileResponding`, and the sizes in `ExceededContextWindowSize`
+
+### Changed
+
+- **Breaking: errors**: `Error` is a struct with `kind()` (`ErrorKind`) and `detail()`; `Display` leaves the framework's diagnostic text out
+- **Breaking: streaming**: `stream_response` passes `StreamEvent::Append` or `StreamEvent::Replace`, requires a `Send` callback, and returns the whole text; the events always add up to it
+- **Breaking: cancellation**: `cancel_stream()` is removed; a request whose token is cancelled before it returns fails with `ErrorKind::Cancelled`, whatever else happened, instead of returning `Ok` with partial text
+- **Panics**: a panic in the streaming callback cancels the request and resumes on the calling thread, instead of aborting at the FFI boundary
+- **Transcripts**: `from_transcript_json` reports `ErrorKind::InvalidTranscript` with the decoder's description, and `transcript_json` reports an encoding failure instead of returning `[]`
+- **Privacy**: the bridge pins every session to the on-device `SystemLanguageModel`
+
+### Fixed
+
+- **Streaming deltas**: deltas were cut by `Character` count, which dropped text when a combining scalar or an emoji modifier extended the last character; they are now cut by UTF-8 bytes, and a trailing replacement character is held back until the next snapshot
+- **Lost cancellation**: a cancel that arrived before the Swift task was registered had no effect
+- **Concurrent requests**: a request on a session that is answering another one no longer fails at once: it waits up to two seconds for that request to return, and up to two more for the framework to finish stopping it, then fails with `ErrorKind::ConcurrentRequests`
+- **Build script**: setting or unsetting `DOCS_RS` now reruns it, so a normal build after a `DOCS_RS` one links the Swift bridge again
+
 ## [0.1.5] - 2026-04-28
 
 ### Changed
