@@ -25,7 +25,7 @@ use fm_bindings::{
 };
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LONG_PROMPT: &str = "Write a very long essay about the history of computing.";
 
@@ -304,6 +304,58 @@ fn test_a_panicking_callback_resumes_on_the_caller() -> Result<()> {
     // The session accepts a new request after the cancelled one.
     let response = session.response("Say hello.")?;
     assert!(!response.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_a_second_request_waits_for_the_first() -> Result<()> {
+    let session = Arc::new(LanguageModelSession::new()?);
+    let first_session = Arc::clone(&session);
+    let first = thread::spawn(move || first_session.response("Say hi in one word."));
+    thread::sleep(Duration::from_millis(100));
+
+    let started = Instant::now();
+    let second = session.response("Say bye in one word.");
+    let waited = started.elapsed();
+    assert!(first.join().unwrap().is_ok());
+    match second {
+        Ok(text) => assert!(!text.is_empty()),
+        // Only when the first request took longer than the two seconds a
+        // request waits for it.
+        Err(error) => {
+            assert_eq!(error.kind(), ErrorKind::ConcurrentRequests);
+            assert!(waited >= Duration::from_millis(1900), "{waited:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_a_second_request_gives_up_after_two_seconds() -> Result<()> {
+    let session = Arc::new(LanguageModelSession::new()?);
+    let cancel = CancellationToken::new();
+    let first_session = Arc::clone(&session);
+    let first_cancel = cancel.clone();
+    let first = thread::spawn(move || {
+        first_session
+            .request(LONG_PROMPT)
+            .cancellation(&first_cancel)
+            .respond()
+    });
+    thread::sleep(Duration::from_millis(300));
+
+    let started = Instant::now();
+    let error = session
+        .response("Say bye.")
+        .expect_err("the first request should still be running");
+    let waited = started.elapsed();
+    assert_eq!(error.kind(), ErrorKind::ConcurrentRequests);
+    assert!(waited >= Duration::from_millis(1900), "{waited:?}");
+
+    cancel.cancel();
+    if let Err(error) = first.join().unwrap() {
+        assert_eq!(error.kind(), ErrorKind::Cancelled);
+    }
     Ok(())
 }
 
