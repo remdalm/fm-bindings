@@ -419,7 +419,10 @@ impl<'a> Request<'a> {
     }
 
     /// Constrains the output to a JSON schema. The response's text is then the
-    /// generated content as JSON.
+    /// generated content as JSON, with its keys in no particular order: the
+    /// order is not the one the model generated them in, and can change from
+    /// one run of the program to the next, even with greedy sampling. Parse
+    /// the text rather than compare it as a string.
     ///
     /// The schema is the JSON form of the framework's `GenerationSchema`, what
     /// `JSONEncoder` writes for a `@Generable` type, which is stricter than

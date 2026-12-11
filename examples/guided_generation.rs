@@ -1,8 +1,10 @@
 // Example: Greedy, schema-guided generation with cancellation
 //
 // This example asks the model for a verdict that follows a JSON schema, with
-// greedy sampling so the same input gives the same output, and shows the
-// model's availability, context window, and the prompt's token count.
+// greedy sampling so the same input gives the same verdict, and shows the
+// model's availability, context window, and the prompt's token count. The
+// model generates the fields in the schema's "x-order", but the JSON lists
+// them in no particular order, which can change from one run to the next.
 //
 // Usage: cargo run --example guided_generation
 

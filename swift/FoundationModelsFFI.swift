@@ -598,8 +598,10 @@ public func fm_free_string(ptr: UnsafeMutablePointer<CChar>?) {
 
 /// Generates a complete response. With a `jsonSchema`, the output follows that
 /// schema (the JSON form of `GenerationSchema`'s Codable encoding) and the
-/// response's text is the generated content's JSON. Reports through `onDone`
-/// or `onError` only.
+/// response's text is the generated content's JSON. `jsonString` takes the
+/// keys from a dictionary, so their order is not the generation order (the
+/// schema's `x-order`) and changes from one process to the next. Reports
+/// through `onDone` or `onError` only.
 @_cdecl("fm_session_respond")
 public func fm_session_respond(
     sessionPtr: UnsafeMutableRawPointer,
