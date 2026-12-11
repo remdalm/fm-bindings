@@ -276,10 +276,20 @@ Set {} to 26.0 or higher.",
         rustc_deployment_target(&target)
             .unwrap_or_else(|| DEFAULT_MACOS_RUST_DEPLOYMENT_TARGET.to_string())
     } else {
-        deployment_target.clone()
+        // Without IPHONEOS_DEPLOYMENT_TARGET, rustc links iOS executables for
+        // its own default (10.0 for devices, 14.0 for the simulator), not for
+        // the 26.0 the bridge is built for.
+        rustc_deployment_target(&target).unwrap_or_else(|| deployment_target.clone())
     };
     let rust_deployment_major = parse_major_version(&rust_deployment_target).unwrap_or(0);
     let use_static_macos = is_macos && rust_deployment_major >= 26;
+
+    if !is_macos && rust_deployment_major < 26 {
+        println!(
+            "cargo:warning=Rust links iOS executables for iOS {}, below the 26.0 the Swift bridge is built for, so a test or example Cargo links can fail to link, with an undefined ___chkstk_darwin for example. Set IPHONEOS_DEPLOYMENT_TARGET=26.0 or higher. A static library that Xcode links into an app takes the app's deployment target instead.",
+            rust_deployment_target
+        );
+    }
 
     if is_macos && !use_static_macos {
         println!(
