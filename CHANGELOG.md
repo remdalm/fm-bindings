@@ -7,7 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - **Generation options**: `GenerationOptions` with greedy, top-k, or top-p `Sampling` (with an optional seed), temperature, and a response-token limit, through `session.request(prompt).options(..)`
-- **Guided generation**: `Request::json_schema` constrains the output to a JSON schema (the JSON form of `GenerationSchema`) and returns the generated content as JSON
+- **Guided generation**: `Request::json_schema` constrains the output to a JSON schema (the JSON form of `GenerationSchema`) and returns the generated content as JSON, with its keys in no particular order
 - **Guardrails**: `Guardrails::PermissiveContentTransformations` through `SessionConfig` or `from_transcript_json_with_guardrails`
 - **Cancellation**: `CancellationToken` cancels requests from any thread; a cancel that arrives before the request starts is kept, and the request never reaches the model
 - **Typed history**: `LanguageModelSession::with_config` builds the transcript from instructions and `HistoryEntry` turns, without hand-written transcript JSON
