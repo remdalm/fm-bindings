@@ -17,7 +17,7 @@ This crate supports:
 
 Both platforms need a device that supports Apple Intelligence, with Apple Intelligence enabled. The crate also builds for Intel targets (`x86_64-apple-darwin`, `x86_64-apple-ios`), but Apple Intelligence needs Apple silicon: there, `availability()` reports `UnavailableReason::DeviceNotEligible` and every session constructor fails with `ErrorKind::Unavailable`.
 
-Some features depend on the SDK the crate is built with, which `build.rs` reads with `xcrun --show-sdk-version`:
+Some features depend on the SDK the crate is built with, which `build.rs` reads with `xcrun --show-sdk-version`, or from the SDK's `SDKSettings.json` when `xcrun` reports none (as for a Command Line Tools SDK named in `SDKROOT` while Xcode.app is selected):
 
 | Feature | SDK | OS |
 |---|---|---|

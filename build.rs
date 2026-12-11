@@ -97,6 +97,64 @@ fn versioned_sdk_settings(
     .find(|settings| settings.exists())
 }
 
+/// The `Version` in the `SDKSettings.json` of the SDK at `sdk_path`. `xcrun`
+/// reports no version for an SDK outside the active developer directory, such
+/// as a Command Line Tools SDK named in `SDKROOT` while Xcode.app is selected.
+fn sdk_settings_version(sdk_path: &str) -> Option<String> {
+    let json = fs::read_to_string(Path::new(sdk_path).join("SDKSettings.json")).ok()?;
+    top_level_string(&json, "Version")
+}
+
+/// The string value of `key` in the top-level object of `json`, by a scan
+/// that skips nested objects and arrays. Enough for `SDKSettings.json`, as a
+/// build script without dependencies has no JSON parser.
+fn top_level_string(json: &str, key: &str) -> Option<String> {
+    if !json.trim_start().starts_with('{') {
+        return None;
+    }
+    let mut chars = json.chars();
+    let mut depth = 0u32;
+    // Whether a string at depth 1 is a key: right after `{` or `,`.
+    let mut expect_key = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '{' | '[' => {
+                depth += 1;
+                expect_key = depth == 1;
+            }
+            '}' | ']' => depth = depth.saturating_sub(1),
+            ',' => expect_key = depth == 1,
+            '"' => {
+                let text = json_string(&mut chars)?;
+                if depth == 1 && expect_key && text == key {
+                    if chars.by_ref().find(|c| !c.is_whitespace()) != Some(':')
+                        || chars.by_ref().find(|c| !c.is_whitespace()) != Some('"')
+                    {
+                        return None;
+                    }
+                    return json_string(&mut chars);
+                }
+                expect_key = false;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The rest of a JSON string whose opening quote was read, with each escaped
+/// character kept as itself, which keys and version numbers never need.
+fn json_string(chars: &mut impl Iterator<Item = char>) -> Option<String> {
+    let mut text = String::new();
+    loop {
+        match chars.next()? {
+            '"' => return Some(text),
+            '\\' => text.push(chars.next()?),
+            c => text.push(c),
+        }
+    }
+}
+
 fn parse_major_minor(version: &str) -> Option<(u32, u32)> {
     let mut parts = version.trim().split('.');
     let major = parts.next()?.parse().ok()?;
@@ -326,7 +384,9 @@ Set {} to 26.0 or higher.",
         });
         cmd.args(["-sdk", &sdk_path]);
 
-        let version_text = xcrun_sdk_query(selector, "--show-sdk-version");
+        let version_text = xcrun_sdk_query(selector, "--show-sdk-version")
+            .filter(|text| parse_major_minor(text).is_some())
+            .or_else(|| sdk_settings_version(&sdk_path));
         let version = version_text.as_deref().and_then(parse_major_minor);
         match version {
             Some(version) => {
