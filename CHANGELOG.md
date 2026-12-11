@@ -32,6 +32,7 @@ All notable changes to this project will be documented in this file.
 - **Request after a cancel**: the framework removes a request it stopped from the transcript a moment after it stops responding, and a request sent in between failed with `UnsupportedTranscriptContent`; a cancelled call now returns once the stopped request is gone, at most two seconds later
 - **Concurrent requests**: a request on a session that is answering another one no longer fails at once: it waits up to two seconds for that request to return, and up to two more for the framework to finish stopping it, then fails with `ErrorKind::ConcurrentRequests`
 - **Build script**: setting or unsetting `DOCS_RS` now reruns it, so a normal build after a `DOCS_RS` one links the Swift bridge again
+- **iOS executables**: without `IPHONEOS_DEPLOYMENT_TARGET`, rustc links iOS executables for iOS 10.0 (devices) while the bridge is built for 26.0, and a test or example failed to link with an undefined `___chkstk_darwin`; `build.rs` now asks rustc for its deployment target and says to set `IPHONEOS_DEPLOYMENT_TARGET=26.0`
 
 ## [0.1.5] - 2026-04-28
 

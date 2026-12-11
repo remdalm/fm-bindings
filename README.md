@@ -222,7 +222,7 @@ cargo build --target x86_64-apple-ios
 ### Cross-compilation Notes
 - This crate **must** be built on macOS as it requires the Swift compiler and Apple SDKs
 - The build script automatically detects the target platform and configures the appropriate SDK
-- iOS builds use a static Swift bridge archive (`.a`)
+- iOS builds use a static Swift bridge archive (`.a`), built for `IPHONEOS_DEPLOYMENT_TARGET` (26.0 when unset; below 26.0 the build fails). Unset, rustc links iOS executables for its own default (10.0 for devices), so tests and examples that Cargo links for a device fail to link: set `IPHONEOS_DEPLOYMENT_TARGET=26.0` or higher, for example `IPHONEOS_DEPLOYMENT_TARGET=26.0 cargo test --target aarch64-apple-ios --no-run`. A static library that Xcode links into an app takes the app's deployment target
 - macOS builds read `MACOSX_DEPLOYMENT_TARGET`: below 26.0 the build fails; at 26.0 or higher the crate links a static Swift bridge archive; unset, rustc builds for its own default deployment target, so the crate builds a `.dylib` bridge instead, to avoid an `@rpath` dependency on `libswift_Concurrency`. Set `MACOSX_DEPLOYMENT_TARGET=26.0` or higher to get the static archive
 
 ## License
