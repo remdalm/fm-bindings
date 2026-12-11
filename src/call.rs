@@ -137,10 +137,9 @@ struct TokenState {
 /// input, a framework error, or a response the framework had already
 /// completed. A cancelled token stays cancelled, so a request started with it
 /// afterwards fails at once, and a request cancelled before it starts never
-/// reaches the model. One cancelled while it runs returns as soon as the
-/// bindings see the cancel, which can be before the framework has finished
-/// stopping it: the session's next request waits up to two seconds for that
-/// (see [`LanguageModelSession`](crate::LanguageModelSession)).
+/// reaches the model. One cancelled while it runs returns once the framework
+/// has stopped it and taken it out of the session's transcript, which takes up
+/// to two seconds, so the session's next request can start right away.
 ///
 /// The framework keeps a request in the session's transcript only if it
 /// completed it: a request it stopped or failed leaves the transcript as it

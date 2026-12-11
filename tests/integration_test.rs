@@ -176,8 +176,14 @@ fn test_cancel_from_the_streaming_callback() -> Result<()> {
     // The cancel reached the running request: the bridge checks it before it
     // delivers each snapshot, and the third callback set it.
     assert_eq!(events, 3, "no event may follow the cancel");
+    // The call returned once the framework had taken the stopped request out
+    // of the transcript.
+    assert!(
+        !session.transcript_json()?.contains(LONG_PROMPT),
+        "the cancelled turn must be gone when the call returns"
+    );
 
-    // The session accepts a new request after a cancelled one.
+    // The session accepts a new request straight after a cancelled one.
     let response = session.response("Say hello.")?;
     assert!(!response.is_empty());
     Ok(())
@@ -222,6 +228,44 @@ fn test_cancel_from_another_thread() -> Result<()> {
         events_after <= events_at_cancel + 1,
         "{events_after} events after the cancel at {events_at_cancel}"
     );
+    assert!(
+        !session.transcript_json()?.contains(LONG_PROMPT),
+        "the cancelled turn must be gone when the call returns"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_cancel_a_blocking_request() -> Result<()> {
+    let session = Arc::new(LanguageModelSession::with_instructions(
+        "Write very long, detailed responses.",
+    )?);
+    let cancel = CancellationToken::new();
+
+    let request_session = Arc::clone(&session);
+    let request_cancel = cancel.clone();
+    let request = thread::spawn(move || {
+        request_session
+            .request(LONG_PROMPT)
+            .cancellation(&request_cancel)
+            .respond()
+    });
+    thread::sleep(Duration::from_secs(1));
+    cancel.cancel();
+
+    let error = request
+        .join()
+        .unwrap()
+        .expect_err("a cancelled request must fail");
+    assert_eq!(error.kind(), ErrorKind::Cancelled);
+    assert!(
+        !session.transcript_json()?.contains(LONG_PROMPT),
+        "the cancelled turn must be gone when the call returns"
+    );
+
+    // The session accepts a new request straight after a cancelled one.
+    let response = session.response("Say hello.")?;
+    assert!(!response.is_empty());
     Ok(())
 }
 

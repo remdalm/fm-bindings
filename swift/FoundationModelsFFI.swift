@@ -442,6 +442,38 @@ private func waitUntilIdle(_ session: LanguageModelSession) async throws {
     }
 }
 
+/// Sleeps for `nanoseconds`, also in a cancelled task, where `Task.sleep`
+/// returns at once.
+private func sleepIgnoringCancellation(nanoseconds: UInt64) async {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        DispatchQueue.global().asyncAfter(deadline: .now() + .nanoseconds(Int(nanoseconds))) {
+            continuation.resume()
+        }
+    }
+}
+
+/// Waits, up to two seconds, until the framework has taken a request it
+/// stopped out of the transcript: until it no longer responds and the
+/// transcript is back to the `entriesBefore` entries it had before the
+/// request (nil when the request never reached the framework). The framework
+/// stops responding before it removes the request's entries, and a request
+/// sent in between fails with `unsupportedTranscriptContent`, so a stopped
+/// request reports its cancellation only once they are gone.
+private func waitForStoppedRequestRemoval(
+    _ session: LanguageModelSession, entriesBefore: Int?
+) async {
+    guard let entriesBefore else {
+        return
+    }
+    let deadline = ContinuousClock.now + .seconds(2)
+    while session.isResponding || session.transcript.count > entriesBefore {
+        if ContinuousClock.now >= deadline {
+            return
+        }
+        await sleepIgnoringCancellation(nanoseconds: 20_000_000)
+    }
+}
+
 private func copyCString(_ string: String) -> UnsafeMutablePointer<CChar>? {
     return strdup(string)
 }
@@ -598,9 +630,11 @@ public func fm_session_respond(
         maximumResponseTokens: maximumResponseTokens)
 
     let started = request.start {
+        var entriesBefore: Int?
         do {
             try await waitUntilIdle(session)
             try Task.checkCancellation()
+            entriesBefore = session.transcript.count
             let text: String
             let usage: (Int64, Int64)
             if let schemaText {
@@ -624,13 +658,19 @@ public func fm_session_respond(
                 text = response.content
                 usage = usageOf(response)
             }
+            // The framework completed the request, and keeps it in the
+            // transcript even if the cancel came first.
             if request.isCancelled || Task.isCancelled {
                 sink.fail(cancelledFailure())
             } else {
                 sink.done(text, inputTokens: usage.0, outputTokens: usage.1)
             }
         } catch {
-            sink.fail(mapFailure(error, request: request))
+            let failure = mapFailure(error, request: request)
+            if failure.status == .cancelled {
+                await waitForStoppedRequestRemoval(session, entriesBefore: entriesBefore)
+            }
+            sink.fail(failure)
         }
     }
     if !started {
@@ -669,9 +709,11 @@ public func fm_session_stream(
         maximumResponseTokens: maximumResponseTokens)
 
     let started = request.start {
+        var entriesBefore: Int?
         do {
             try await waitUntilIdle(session)
             try Task.checkCancellation()
+            entriesBefore = session.transcript.count
             let stream = session.streamResponse(to: promptText, options: options)
             var delivered = ""
             var latest = ""
@@ -683,13 +725,23 @@ public func fm_session_stream(
                 deliver(withoutTrailingReplacement(latest), after: &delivered, to: sink)
             }
             if request.isCancelled || Task.isCancelled {
+                // A cancelled task ends the stream as completion does, without
+                // an error, so a stream that ended under a cancel counts as
+                // stopped. One the framework did complete just as the cancel
+                // came, during its last snapshot, keeps its turn, and the wait
+                // then lasts its whole two seconds.
+                await waitForStoppedRequestRemoval(session, entriesBefore: entriesBefore)
                 sink.fail(cancelledFailure())
             } else {
                 deliver(latest, after: &delivered, to: sink)
                 sink.done(latest, inputTokens: -1, outputTokens: -1)
             }
         } catch {
-            sink.fail(mapFailure(error, request: request))
+            let failure = mapFailure(error, request: request)
+            if failure.status == .cancelled {
+                await waitForStoppedRequestRemoval(session, entriesBefore: entriesBefore)
+            }
+            sink.fail(failure)
         }
     }
     if !started {
