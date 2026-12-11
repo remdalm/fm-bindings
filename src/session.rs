@@ -477,7 +477,9 @@ impl<'a> Request<'a> {
     /// # Errors
     ///
     /// [`ErrorKind::Cancelled`] if the token was cancelled before the request
-    /// returned, whatever else happened; otherwise [`ErrorKind::InvalidInput`]
+    /// returned, whatever else happened. A request the framework stopped
+    /// returns once the framework has taken it out of the transcript, which
+    /// takes up to two seconds. Otherwise [`ErrorKind::InvalidInput`]
     /// for an empty prompt, a NUL byte, or an option out of range;
     /// [`ErrorKind::InvalidSchema`] for a schema that does not decode or nests
     /// too deep; [`ErrorKind::ConcurrentRequests`] if the session's previous

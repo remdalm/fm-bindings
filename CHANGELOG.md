@@ -29,6 +29,7 @@ All notable changes to this project will be documented in this file.
 
 - **Streaming deltas**: deltas were cut by `Character` count, which dropped text when a combining scalar or an emoji modifier extended the last character; they are now cut by UTF-8 bytes, and a trailing replacement character is held back until the next snapshot
 - **Lost cancellation**: a cancel that arrived before the Swift task was registered had no effect
+- **Request after a cancel**: the framework removes a request it stopped from the transcript a moment after it stops responding, and a request sent in between failed with `UnsupportedTranscriptContent`; a cancelled call now returns once the stopped request is gone, at most two seconds later
 - **Concurrent requests**: a request on a session that is answering another one no longer fails at once: it waits up to two seconds for that request to return, and up to two more for the framework to finish stopping it, then fails with `ErrorKind::ConcurrentRequests`
 - **Build script**: setting or unsetting `DOCS_RS` now reruns it, so a normal build after a `DOCS_RS` one links the Swift bridge again
 
