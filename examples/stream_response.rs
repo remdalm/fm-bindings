@@ -6,7 +6,7 @@
 //
 // Usage: cargo run --example stream_response
 
-use fm_bindings::LanguageModelSession;
+use fm_bindings::{LanguageModelSession, StreamEvent};
 use std::io::{self, Write};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -25,14 +25,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Streaming response:\n");
     println!("---");
 
-    // Stream the response chunk by chunk
-    // The callback is called for each chunk as it's generated
-    session.stream_response(prompt, |chunk| {
-        // Print each chunk immediately
-        print!("{}", chunk);
-
-        // Flush stdout to ensure immediate display
-        io::stdout().flush().unwrap();
+    // Stream the response event by event. The callback runs on a framework
+    // thread while `stream_response` blocks, and returns the whole text.
+    session.stream_response(prompt, |event| match event {
+        // New text that follows what was printed so far
+        StreamEvent::Append(text) => {
+            print!("{}", text);
+            io::stdout().flush().unwrap();
+        }
+        // The model rewrote text it had already streamed: this is the whole
+        // text so far
+        StreamEvent::Replace(text) => {
+            print!("\n[rewritten]\n{}", text);
+            io::stdout().flush().unwrap();
+        }
     })?;
 
     // Print completion message

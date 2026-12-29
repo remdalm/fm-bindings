@@ -1,0 +1,66 @@
+# Docker Sandboxes environment for fm-bindings (sbx >= 0.54; environment schema
+# v1, separate from the kit's schema v3). Start it with sandbox/sbx.sh, which
+# also creates the read-only mount points, adds the read-only web rule and runs
+# the host-side checks; see sandbox/README.md.
+schemaVersion: "1"
+
+name: fm-bindings-claude
+agent: claude
+
+# This file lives in sandbox/, so the repository root is "..".
+workspace: ..
+
+kits:
+  - ./fm-bindings/
+
+# Do not set PATH: the runtime reserves it. The kit puts Cargo on the shell's
+# PATH through ~/.bashrc.
+env:
+  # build.rs skips the Swift bridge when DOCS_RS is set, as on docs.rs. Linux
+  # has no swiftc, xcrun or FoundationModels framework, so every cargo command
+  # here needs it.
+  DOCS_RS: "1"
+  # Builds stay on the VM's own disk, away from the Mac's target/, which is
+  # read-only here. The crate has no dependencies, so this stays small.
+  CARGO_TARGET_DIR: /home/agent/.cache/fm-bindings-target
+  RUST_BACKTRACE: "1"
+  # Claude Code sizes a workflow's concurrent agents from the CPU count (2 on
+  # 4 CPUs). They mostly wait on the model, so run more at once; each running
+  # agent's transcript stays in memory and the VM has no swap.
+  CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS: "6"
+  GIT_TERMINAL_PROMPT: "0"
+  GCM_INTERACTIVE: "never"
+  # Claude Code's telemetry and error reports would only wait in the approval
+  # queue (Datadog's log intake is a POST to an unlisted host). The model, web
+  # search and web fetch are unaffected.
+  DISABLE_TELEMETRY: "1"
+  DISABLE_ERROR_REPORTING: "1"
+
+# Direct mode: edits are live on the Mac. These paths stay read-only inside the
+# sandbox because the Mac runs or trusts what's in them and git diff wouldn't
+# show a change: git's hooks, config, and info (exclude, attributes, grafts),
+# Cargo configuration, Claude Code's project configuration, and the Mac's
+# build outputs, which Cargo there reuses. This directory defines the sandbox
+# itself. sbx.sh creates the directories that don't exist yet, since a mount
+# needs an existing path; they stay empty unless you fill them.
+additionalWorkspaces:
+  - path: .
+    readOnly: true
+  - path: ../.git/hooks
+    readOnly: true
+  - path: ../.git/config
+    readOnly: true
+  - path: ../.git/info
+    readOnly: true
+  - path: ../.cargo
+    readOnly: true
+  - path: ../.claude
+    readOnly: true
+  - path: ../target
+    readOnly: true
+
+sandboxOptions:
+  cpus: 4
+  memory: 8g
+  # One sandbox must not be able to rewrite skills another sandbox loads.
+  skills: readonly

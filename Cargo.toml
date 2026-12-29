@@ -1,6 +1,6 @@
 [package]
 name = "fm-bindings"
-version = "0.1.5"
+version = "0.2.0"
 edition = "2024"
 authors = ["Remi d'Almeida <hello@geta.dev>"]
 license = "MIT OR Apache-2.0"
@@ -11,6 +11,7 @@ documentation = "https://docs.rs/fm-bindings"
 readme = "README.md"
 keywords = ["apple", "ios", "macos", "ai", "llm"]
 categories = ["api-bindings", "os::macos-apis", "science"]
+exclude = ["/sandbox/"]
 
 [package.metadata.docs.rs]
 all-features = true
