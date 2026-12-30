@@ -308,7 +308,36 @@ private func decodeImage(_ data: Data) throws -> CGImage {
     }
     // A file that is cut short can still give an image, with its missing part
     // blank, and ImageIO's status then calls it complete, so it is not checked.
-    return image
+    guard let opaque = drawnOnWhite(image) else {
+        throw ImageRefusal(message: "the image cannot be drawn")
+    }
+    return opaque
+}
+
+/// `image` on a white background if it can have transparent parts, which the
+/// model would see as black, dark text on them included. Nil if there is no
+/// memory for the copy.
+private func drawnOnWhite(_ image: CGImage) -> CGImage? {
+    switch image.alphaInfo {
+    case .none, .noneSkipFirst, .noneSkipLast:
+        return image
+    default:
+        break
+    }
+    // SDK 27.3 deprecates this initializer for one that takes a `CGBitmapInfo`,
+    // which the older SDKs do not have.
+    guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+        let context = CGContext(
+            data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: colorSpace, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    else {
+        return nil
+    }
+    let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+    context.setFillColor(gray: 1, alpha: 1)
+    context.fill(bounds)
+    context.draw(image, in: bounds)
+    return context.makeImage()
 }
 
 /// Decodes the `count` bytes of an image file and adds the image to a request

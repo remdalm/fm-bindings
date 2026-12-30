@@ -140,9 +140,9 @@ if fm_bindings::supports_images() {
 }
 ```
 
-`Image` takes the bytes of an image file (PNG, JPEG, HEIC, and the other formats the system reads). Before macOS 27 or iOS 27, or with a bridge built with an SDK before 27, the request fails with `ErrorKind::UnsupportedOs`; bytes that do not decode fail with `ErrorKind::InvalidInput`. The on-device model describes scenes and reads large text, and is unreliable for small or dense text: crop a page into several images, or use OCR. The session's transcript keeps the images, so `transcript_json()` contains your users' pictures and grows with them, and such a transcript needs a 27 OS to restore.
+`Image` takes the bytes of an image file (PNG, JPEG, HEIC, and the other formats the system reads). Before macOS 27 or iOS 27, or with a bridge built with an SDK before 27, the request fails with `ErrorKind::UnsupportedOs`; bytes that do not decode fail with `ErrorKind::InvalidInput`. Transparent parts are sent as white. The on-device model describes scenes and reads large text, and is unreliable for small or dense text: crop a page into several images, or use OCR. The session's transcript keeps the images, so `transcript_json()` contains your users' pictures and grows with them, and such a transcript needs a 27 OS to restore.
 
-On macOS 27, a request with images now and then fails inside the framework, with `ErrorKind::Unknown` and `ModelManagerError Code=1001` in `Error::detail()`: be ready to send it again after a short pause. It happens more often while other sessions answer text requests, which can also make the request take many times longer.
+On macOS 27, a request with images now and then fails inside the framework, with `ErrorKind::Unknown` and `ModelManagerError Code=1001` in `Error::detail()`: be ready to send it again after a pause, more than once if needed. It happens more often while other sessions answer text requests, which can also make the request take many times longer.
 
 ### History and Guardrails
 ```rust

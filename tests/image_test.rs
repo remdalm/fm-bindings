@@ -112,12 +112,12 @@ fn names_only(answer: &str, colour: &str) -> bool {
         .all(|other| names(answer, other) == (*other == colour))
 }
 
-/// The result of `request`, which runs again after a pause when the framework
-/// fails it with `ModelManagerError` 1001. That happens to an image request
-/// now and then and clears on its own; a request that always fails so still
-/// fails the test.
+/// The result of `request`, which runs again, after a longer pause each time,
+/// when the framework fails it with `ModelManagerError` 1001. That happens to
+/// an image request now and then, even three times in a row, and clears on its
+/// own; a request that always fails so still fails the test.
 fn retrying<T>(request: impl Fn() -> Result<T>) -> Result<T> {
-    const RETRIES: usize = 4;
+    const RETRIES: u64 = 5;
     for retry in 1..=RETRIES {
         match request() {
             Err(error)
@@ -126,7 +126,7 @@ fn retrying<T>(request: impl Fn() -> Result<T>) -> Result<T> {
                     .is_some_and(|detail| detail.contains("ModelManagerError Code=1001")) =>
             {
                 println!("ModelManagerError 1001, retry {retry} of {RETRIES}");
-                thread::sleep(Duration::from_secs(1));
+                thread::sleep(Duration::from_secs(retry));
             }
             result => return result,
         }
@@ -322,10 +322,10 @@ fn test_a_heic_file_sends_its_primary_image() -> Result<()> {
     Ok(())
 }
 
-// A dark logo or text on a transparent background is lost if the model sees
-// that background as black.
+// The model sees a transparent background as black, which hides dark text on
+// it, unless the bridge draws the image on white.
 #[test]
-fn test_a_transparent_background_is_not_black() -> Result<()> {
+fn test_a_transparent_background_is_sent_as_white() -> Result<()> {
     if !fm_bindings::supports_images() {
         return Ok(());
     }
@@ -338,8 +338,7 @@ fn test_a_transparent_background_is_not_black() -> Result<()> {
             .respond()
     })?
     .text;
-    println!("Transparent half: {answer}");
-    assert!(!names(&answer, "black"), "{answer}");
+    assert!(names(&answer, "white"), "{answer}");
     Ok(())
 }
 

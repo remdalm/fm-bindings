@@ -441,9 +441,9 @@ impl<'a> Request<'a> {
     /// On macOS 27, a request with images now and then fails inside the
     /// framework: the error is [`ErrorKind::Unknown`], with
     /// `ModelManagerError Code=1001` in its [`Error::detail`]. Be ready to send
-    /// the request again after a short pause. It happens more often while other
-    /// sessions answer text requests, which can also make the request take many
-    /// times longer.
+    /// the request again after a pause, more than once if needed. It happens
+    /// more often while other sessions answer text requests, which can also make
+    /// the request take many times longer.
     ///
     /// # Examples
     ///

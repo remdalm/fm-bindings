@@ -11,7 +11,8 @@ use std::fmt;
 /// side. A request refuses an image of more than 150 million pixels.
 ///
 /// A file sends one picture: the main one of a HEIC file, and the first page
-/// or frame of a TIFF or an animated GIF.
+/// or frame of a TIFF or an animated GIF. Transparent parts are sent as white,
+/// so give a light picture on a transparent background a dark one first.
 ///
 /// A file that is cut short, by a partial download for example, can still
 /// decode, with its missing part blank. The bindings do not detect that.
