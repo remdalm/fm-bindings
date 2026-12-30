@@ -10,9 +10,9 @@ All notable changes to this project will be documented in this file.
 - **Guided generation**: `Request::json_schema` constrains the output to a JSON schema (the JSON form of `GenerationSchema`) and returns the generated content as JSON, with its keys in no particular order
 - **Guardrails**: `Guardrails::PermissiveContentTransformations` through `SessionConfig` or `from_transcript_json_with_guardrails`
 - **Cancellation**: `CancellationToken` cancels requests from any thread; a cancel that arrives before the request starts is kept, and the request never reaches the model
-- **Typed history**: `LanguageModelSession::with_config` builds the transcript from instructions and `HistoryEntry` turns, without hand-written transcript JSON
+- **Typed history**: `LanguageModelSession::with_config` builds the transcript from instructions and `HistoryEntry` turns, without hand-written transcript JSON; `HistoryEntry` is `#[non_exhaustive]`, so later versions can add kinds of turns
 - **Model information**: `availability()` with an `UnavailableReason`, `context_size()` (26.4 SDK), and `prompt_token_count()` / `instructions_token_count()` (26.4 SDK and OS)
-- **Usage**: `Response::usage` reports the input and output tokens of a request that does not stream, on a 27 OS with a bridge built with SDK 27
+- **Usage**: `Response::usage` reports the input and output tokens of a request that does not stream, on a 27 OS with a bridge built with SDK 27; `Response` and `Usage` are `#[non_exhaustive]`, so later versions can add fields
 - **SDK detection**: `build.rs` reads the SDK version from `xcrun`, or from the SDK's `SDKSettings.json` when `xcrun` reports none (honoring `SDKROOT` as rustc's link does) and compiles in the 26.4 and 27 APIs only when the SDK declares them; it reruns when an update of Xcode.app replaces that SDK version (after a Command Line Tools update, run `cargo clean -p fm-bindings`)
 - **27 errors**: on a 27 OS, a bridge built with SDK 27 maps the 27 error types (`LanguageModelError`, `LanguageModelSession.Error`, `SystemLanguageModel.Error`, `GeneratedContent.ParsingError`) onto `ErrorKind`, adding `Timeout`, `UnsupportedCapability`, `UnsupportedTranscriptContent`, `TranscriptMutationWhileResponding`, and the sizes in `ExceededContextWindowSize`
 

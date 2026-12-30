@@ -22,7 +22,11 @@ const CONCURRENT_REQUEST_WAIT: Duration = Duration::from_secs(2);
 const MAX_SCHEMA_DEPTH: usize = 64;
 
 /// One earlier turn of a conversation, for [`SessionConfig::history`].
+///
+/// A later version may add other kinds of turns, so a `match` on an entry
+/// needs a wildcard arm.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HistoryEntry {
     /// A prompt the user sent.
     Prompt(String),
@@ -42,8 +46,9 @@ pub struct SessionConfig {
     pub guardrails: Guardrails,
 }
 
-/// A request's result.
+/// A request's result. A later version may add fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Response {
     /// The response's text, or for a request with a JSON schema the generated
     /// content as JSON.
@@ -53,8 +58,9 @@ pub struct Response {
     pub usage: Option<Usage>,
 }
 
-/// The tokens one request used.
+/// The tokens one request used. A later version may add other counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct Usage {
     /// Input tokens: instructions, history, prompt, and schema.
     pub input_tokens: u64,

@@ -28,3 +28,21 @@ jobs:
         # Tests skipped: requires Apple Intelligence (not available on CI runners)
       - name: Build
         run: cargo build --profile ci
+  # The macos-26 image has no SDK 27, so the job above compiles the bridge
+  # without FM_SDK_27, its code for the 27 APIs.
+  build_sdk_27:
+    name: Build with SDK 27
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        # Built and linked only: running the tests requires Apple Intelligence
+      - name: Build tests and examples (dylib bridge)
+        shell: bash # with pipefail, so a failed build fails the step
+        run: cargo test --locked --profile ci --no-run 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Check that the bridge has the SDK 27 code
+        run: grep 'Building the bridge against .*FM_SDK_27' "$RUNNER_TEMP/build.log"
+      - name: Build tests and examples (static bridge)
+        run: cargo test --locked --profile ci --no-run
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "26.0"
