@@ -69,6 +69,7 @@ pub(crate) fn error_from_status(
             ErrorKind::TranscriptMutationWhileResponding
         }
         ffi::status::INVALID_SCHEMA => ErrorKind::InvalidSchema,
+        ffi::status::INVALID_INPUT => ErrorKind::InvalidInput,
         ffi::status::UNSUPPORTED_OS => ErrorKind::UnsupportedOs,
         // A failure cannot report success.
         ffi::status::OK => ErrorKind::Internal,
@@ -659,6 +660,7 @@ mod tests {
                 ErrorKind::TranscriptMutationWhileResponding,
             ),
             (ffi::status::INVALID_SCHEMA, ErrorKind::InvalidSchema),
+            (ffi::status::INVALID_INPUT, ErrorKind::InvalidInput),
             (ffi::status::UNSUPPORTED_OS, ErrorKind::UnsupportedOs),
             (ffi::status::OK, ErrorKind::Internal),
             (255, ErrorKind::Unknown),

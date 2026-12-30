@@ -171,7 +171,8 @@ fn sdk_conditions(version: (u32, u32)) -> Vec<&'static str> {
         conditions.push("FM_SDK_26_4");
     }
     if version >= (27, 0) {
-        // The 27 error types, `Response.usage`, and `GenerationOptions.samplingMode`.
+        // The 27 error types, `Response.usage`, `GenerationOptions.samplingMode`,
+        // `Attachment`, and `SystemLanguageModel.capabilities`.
         conditions.push("FM_SDK_27");
     }
     conditions
@@ -521,6 +522,9 @@ Set {} to 26.0 or higher.",
     // Link system frameworks (available on both iOS and macOS)
     println!("cargo:rustc-link-lib=framework=Foundation");
     println!("cargo:rustc-link-lib=framework=FoundationModels");
+    // The bridge decodes images with these.
+    println!("cargo:rustc-link-lib=framework=CoreGraphics");
+    println!("cargo:rustc-link-lib=framework=ImageIO");
 
     // Link against a uniquely named copy of Apple's Swift concurrency stub.
     // The stub's install name points at /usr/lib/swift/libswift_Concurrency.dylib,

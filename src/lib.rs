@@ -12,8 +12,8 @@
 //! - Apple Intelligence enabled in System Settings
 //! - The context size needs a build with the 26.4 SDK or later; token counting
 //!   also needs macOS 26.4 or iOS 26.4. Token usage (of a request that does
-//!   not stream) and the error details of the 27 framework need a build with
-//!   SDK 27 or later, running on a 27 OS
+//!   not stream), images, and the error details of the 27 framework need a
+//!   build with SDK 27 or later, running on a 27 OS
 //! - The build script reads the SDK only when it runs: after switching or
 //!   updating Xcode, run `cargo clean -p fm-bindings`
 //!
@@ -25,6 +25,8 @@
 //!   temperature, and a response-token limit ([`GenerationOptions`])
 //! - **Guided generation**: output constrained to a JSON schema
 //!   ([`Request::json_schema`])
+//! - **Images**: pictures sent with a prompt ([`Request::images`]), on a 27 OS
+//!   with a build with SDK 27 or later ([`supports_images`])
 //! - **Guardrails**: the default ones, or the permissive content
 //!   transformations for text output ([`Guardrails`])
 //! - **Cancellation**: from any thread, before or during a request
@@ -147,6 +149,7 @@
 mod call;
 mod error;
 mod ffi;
+mod image;
 mod model;
 mod options;
 mod session;
@@ -154,8 +157,10 @@ mod session;
 // Public API exports
 pub use call::{CancellationToken, StreamEvent};
 pub use error::{Error, ErrorKind, Result, UnavailableReason};
+pub use image::Image;
 pub use model::{
     Availability, availability, context_size, instructions_token_count, prompt_token_count,
+    supports_images,
 };
 pub use options::{GenerationOptions, Guardrails, Sampling};
 pub use session::{HistoryEntry, LanguageModelSession, Request, Response, SessionConfig, Usage};

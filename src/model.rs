@@ -62,7 +62,17 @@ pub fn context_size() -> Option<usize> {
     usize::try_from(size).ok()
 }
 
-/// The tokens `prompt` takes as a prompt.
+/// Whether requests can carry images ([`Request::images`](crate::Request::images)):
+/// `true` on macOS 27 or iOS 27 with a bridge built with SDK 27 or later, when
+/// the on-device model takes them. It does not say that the model is ready:
+/// see [`availability`].
+pub fn supports_images() -> bool {
+    // SAFETY: the bridge's image support takes no arguments.
+    unsafe { ffi::fm_supports_images() }
+}
+
+/// The tokens `prompt` takes as a prompt. The count covers text only: the
+/// tokens of a request's images show in [`Response::usage`](crate::Response::usage).
 ///
 /// # Errors
 ///

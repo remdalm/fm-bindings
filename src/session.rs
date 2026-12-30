@@ -2,10 +2,11 @@
 
 use crate::call::{
     CallContext, CancellationToken, Outcome, RequestHandle, SessionGate, StreamEvent,
-    chunk_trampoline, done_trampoline, error_trampoline,
+    chunk_trampoline, done_trampoline, error_from_status, error_trampoline,
 };
 use crate::error::{Error, ErrorKind, Result};
 use crate::ffi;
+use crate::image::Image;
 use crate::model;
 use crate::options::{GenerationOptions, Guardrails};
 use std::ffi::{CStr, CString};
@@ -382,6 +383,7 @@ impl LanguageModelSession {
         Request {
             session: self,
             prompt,
+            images: &[],
             options: GenerationOptions::default(),
             json_schema: None,
             include_schema_in_prompt: true,
@@ -404,6 +406,7 @@ impl Drop for LanguageModelSession {
 pub struct Request<'a> {
     session: &'a LanguageModelSession,
     prompt: &'a str,
+    images: &'a [Image<'a>],
     options: GenerationOptions,
     json_schema: Option<&'a str>,
     include_schema_in_prompt: bool,
@@ -418,6 +421,49 @@ impl std::fmt::Debug for LanguageModelSession {
 }
 
 impl<'a> Request<'a> {
+    /// Sends `images` with the prompt, after its text and in this order, in
+    /// place of any set before. The prompt must still have text.
+    ///
+    /// Needs macOS 27 or iOS 27 and a build with SDK 27 or later: see
+    /// [`supports_images`](crate::supports_images). An image takes up to a few
+    /// hundred tokens of the context window. The model describes scenes and
+    /// reads large text; it is unreliable for small or dense text, which reads
+    /// better cropped into several images.
+    ///
+    /// The images are decoded on the calling thread before the request starts,
+    /// and before it waits for an earlier request on the session.
+    ///
+    /// They stay in the session's transcript, so later requests can refer to
+    /// them, and [`transcript_json`](LanguageModelSession::transcript_json)
+    /// contains the pictures themselves.
+    ///
+    /// On macOS 27, a request with images now and then fails inside the
+    /// framework: the error is [`ErrorKind::Unknown`], with
+    /// `ModelManagerError Code=1001` in its [`Error::detail`]. Be ready to send
+    /// the request again after a short pause. It happens more often while other
+    /// sessions answer text requests, which can also make the request take many
+    /// times longer.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use fm_bindings::{Image, LanguageModelSession};
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let photo = std::fs::read("fridge.jpg")?;
+    /// let response = LanguageModelSession::new()?
+    ///     .request("List all food items in this photo.")
+    ///     .images(&[Image::new(&photo)])
+    ///     .respond()?;
+    /// println!("{}", response.text);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn images(mut self, images: &'a [Image<'a>]) -> Self {
+        self.images = images;
+        self
+    }
+
     /// Sets the generation options.
     pub fn options(mut self, options: GenerationOptions) -> Self {
         self.options = options;
@@ -489,7 +535,12 @@ impl<'a> Request<'a> {
     /// returned, whatever else happened. A request the framework stopped
     /// returns once the framework has taken it out of the transcript, which
     /// takes up to two seconds. Otherwise [`ErrorKind::InvalidInput`]
-    /// for an empty prompt, a NUL byte, or an option out of range;
+    /// for an empty prompt, a NUL byte, an option out of range, or an image
+    /// that does not decode or is too large ([`Error::detail`] says which);
+    /// [`ErrorKind::UnsupportedOs`] for an image before macOS 27 or iOS 27, or
+    /// with a bridge built with an SDK before 27;
+    /// [`ErrorKind::UnsupportedCapability`] for an image the on-device model
+    /// does not take;
     /// [`ErrorKind::InvalidSchema`] for a schema that does not decode or nests
     /// too deep; [`ErrorKind::ConcurrentRequests`] if the session's previous
     /// request did not end in time; and any error of the framework.
@@ -557,6 +608,16 @@ impl<'a> Request<'a> {
             .cancellation
             .map(|token| token.register(&request))
             .transpose()?;
+        for (index, image) in self.images.iter().enumerate() {
+            // Decoding cannot be interrupted, so look between the images.
+            if self
+                .cancellation
+                .is_some_and(CancellationToken::is_cancelled)
+            {
+                return Err(Error::new(ErrorKind::Cancelled));
+            }
+            add_image(&request, image, index + 1)?;
+        }
         let _turn = self
             .session
             .gate
@@ -613,6 +674,27 @@ impl<'a> Request<'a> {
         }
 
         into_result(context.wait())
+    }
+}
+
+/// Adds `image`, the request's `number`th, to the prompt of `request`, which
+/// has not started.
+fn add_image(request: &RequestHandle, image: &Image<'_>, number: usize) -> Result<()> {
+    let bytes = image.bytes();
+    let mut message: *mut c_char = ptr::null_mut();
+    // SAFETY: the request is alive, the bridge copies the `len` readable
+    // bytes, and `message` receives a string it allocated, or stays NULL.
+    let status = unsafe {
+        ffi::fm_request_add_image(request.as_ptr(), bytes.as_ptr(), bytes.len(), &mut message)
+    };
+    // SAFETY: `message` is NULL or a string the bridge allocated.
+    let message = unsafe { take_bridge_string(message) }.unwrap_or_default();
+    match status {
+        ffi::status::OK => Ok(()),
+        ffi::status::INVALID_INPUT => {
+            Err(Error::invalid_input(&format!("image {number}: {message}")))
+        }
+        _ => Err(error_from_status(status, &message, -1, -1)),
     }
 }
 
@@ -873,6 +955,23 @@ mod tests {
             error.detail(),
             Some("the JSON schema nests more than 64 levels deep")
         );
+    }
+
+    #[test]
+    fn an_image_needs_a_prompt_with_text() {
+        let session = session_without_bridge();
+        let images = [Image::new(b"not decoded")];
+        let error = session.request("").images(&images).respond().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        assert_eq!(error.detail(), Some("the prompt is empty"));
+    }
+
+    #[test]
+    fn a_request_with_images_is_still_copy_and_send() {
+        fn check<T: Copy + Send + Sync>(_: &T) {}
+        let session = session_without_bridge();
+        let images = [Image::new(&[])];
+        check(&session.request("Hello").images(&images));
     }
 
     #[test]
