@@ -273,13 +273,18 @@ private struct ImageRefusal: Error {
     let message: String
 }
 
-/// The first image in `data`, upright and at most `maximumImageSide` long. The
+/// The main image in `data`, upright and at most `maximumImageSide` long: the
+/// one a HEIC file marks as primary, or the first of any other format. The
 /// bridge decodes images itself because `Attachment(imageURL:)` cannot report a
 /// file it cannot read.
 private func decodeImage(_ data: Data) throws -> CGImage {
     let undecodable = ImageRefusal(message: "the image does not decode")
-    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+        throw undecodable
+    }
+    let index = CGImageSourceGetPrimaryImageIndex(source)
+    guard
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
         let width = properties[kCGImagePropertyPixelWidth] as? Int,
         let height = properties[kCGImagePropertyPixelHeight] as? Int,
         width > 0, height > 0
@@ -294,8 +299,11 @@ private func decodeImage(_ data: Data) throws -> CGImage {
         kCGImageSourceCreateThumbnailFromImageAlways: true,
         kCGImageSourceCreateThumbnailWithTransform: true,
         kCGImageSourceThumbnailMaxPixelSize: maximumImageSide,
+        // Decodes now, not when the framework first draws the image.
+        kCGImageSourceShouldCacheImmediately: true,
     ]
-    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+    guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary)
+    else {
         throw undecodable
     }
     // A file that is cut short can still give an image, with its missing part
@@ -633,7 +641,10 @@ public func fm_session_create_from_transcript_json(
 ) -> UnsafeMutableRawPointer? {
     let json = String(cString: transcriptJson)
     do {
-        let transcript = try JSONDecoder().decode(Transcript.self, from: Data(json.utf8))
+        // A Rust thread has no autorelease pool, and a transcript can hold images.
+        let transcript = try autoreleasepool {
+            try JSONDecoder().decode(Transcript.self, from: Data(json.utf8))
+        }
         let session = LanguageModelSession(
             model: makeModel(guardrails: guardrails),
             tools: [],
@@ -705,7 +716,10 @@ public func fm_session_transcript_json(
 ) -> UnsafeMutablePointer<CChar>? {
     let session = Unmanaged<LanguageModelSession>.fromOpaque(sessionPtr).takeUnretainedValue()
     do {
-        let data = try JSONEncoder().encode(session.transcript)
+        // A Rust thread has no autorelease pool, and a transcript can hold images.
+        let data = try autoreleasepool {
+            try JSONEncoder().encode(session.transcript)
+        }
         guard let json = String(data: data, encoding: .utf8) else {
             outMessage?.pointee = copyCString("The transcript did not encode as UTF-8")
             return nil

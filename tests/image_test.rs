@@ -57,30 +57,32 @@ fn oversized_bmp() -> Vec<u8> {
     bmp
 }
 
-/// A 256 x 256 TIFF file whose stored pixels are red on the left and blue on
-/// the right, with the EXIF `orientation` a viewer has to apply.
-fn red_blue_tiff(orientation: u32) -> Vec<u8> {
+/// A 256 x 256 TIFF file whose stored pixels are `left` and `right`, given as
+/// red, green, blue, and alpha, with the EXIF `orientation` a viewer has to
+/// apply.
+fn halves_tiff(orientation: u32, left: [u8; 4], right: [u8; 4]) -> Vec<u8> {
     const SIDE: u32 = 256;
     const SHORT: u32 = 3;
     const LONG: u32 = 4;
-    let bits_at = 8 + 2 + 10 * 12 + 4;
-    let pixels_at = bits_at + 6;
+    let bits_at = 8 + 2 + 11 * 12 + 4;
+    let pixels_at = bits_at + 8;
     let mut tiff = b"II*\0".to_vec();
     tiff.extend(8u32.to_le_bytes());
-    tiff.extend(10u16.to_le_bytes());
-    // Tag, type, count, and value: three 8-bit samples, no compression, RGB,
-    // and all rows in one strip.
+    tiff.extend(11u16.to_le_bytes());
+    // Tag, type, count, and value: four 8-bit samples, no compression, RGB,
+    // all rows in one strip, and a fourth sample that is plain alpha.
     for [tag, kind, count, value] in [
         [256, SHORT, 1, SIDE],
         [257, SHORT, 1, SIDE],
-        [258, SHORT, 3, bits_at],
+        [258, SHORT, 4, bits_at],
         [259, SHORT, 1, 1],
         [262, SHORT, 1, 2],
         [273, LONG, 1, pixels_at],
         [274, SHORT, 1, orientation],
-        [277, SHORT, 1, 3],
+        [277, SHORT, 1, 4],
         [278, SHORT, 1, SIDE],
-        [279, LONG, 1, SIDE * SIDE * 3],
+        [279, LONG, 1, SIDE * SIDE * 4],
+        [338, SHORT, 1, 2],
     ] {
         tiff.extend((tag as u16).to_le_bytes());
         tiff.extend((kind as u16).to_le_bytes());
@@ -88,11 +90,26 @@ fn red_blue_tiff(orientation: u32) -> Vec<u8> {
         tiff.extend(value.to_le_bytes());
     }
     tiff.extend([0; 4]);
-    tiff.extend([8, 0, 8, 0, 8, 0]);
+    tiff.extend([8, 0].repeat(4));
     let half = SIDE as usize / 2;
-    let row = [[255, 0, 0].repeat(half), [0, 0, 255].repeat(half)].concat();
+    let row = [left.repeat(half), right.repeat(half)].concat();
     tiff.extend(row.repeat(SIDE as usize));
     tiff
+}
+
+/// Whether `answer` has `colour` as a word of its own, which "red" is not in
+/// "colored".
+fn names(answer: &str, colour: &str) -> bool {
+    answer
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word.eq_ignore_ascii_case(colour))
+}
+
+/// Whether `answer` names `colour` and no other colour of these tests.
+fn names_only(answer: &str, colour: &str) -> bool {
+    ["red", "green", "blue"]
+        .iter()
+        .all(|other| names(answer, other) == (*other == colour))
 }
 
 /// The result of `request`, which runs again after a pause when the framework
@@ -129,7 +146,7 @@ fn colour_of(image: &[u8]) -> Result<String> {
             .respond()
     })?;
     println!("Image response: {} ({:?})", response.text, response.usage);
-    Ok(response.text.to_lowercase())
+    Ok(response.text)
 }
 
 /// The error of a request with `images`, which must fail before it reaches
@@ -169,7 +186,7 @@ fn test_every_kind_of_request_sees_its_image() -> Result<()> {
         return Ok(());
     }
     let answer = colour_of(&solid_bmp(RED))?;
-    assert!(answer.contains("red"), "{answer}");
+    assert!(names_only(&answer, "red"), "{answer}");
 
     let green = solid_bmp(GREEN);
     let (events, streamed) = retrying(|| {
@@ -184,7 +201,7 @@ fn test_every_kind_of_request_sees_its_image() -> Result<()> {
         Ok((events, response.text))
     })?;
     assert_eq!(events, streamed);
-    assert!(streamed.to_lowercase().contains("green"), "{streamed}");
+    assert!(names_only(&streamed, "green"), "{streamed}");
 
     let blue = solid_bmp(BLUE);
     let schema = r#"{"title":"Fill","type":"object",
@@ -199,7 +216,7 @@ fn test_every_kind_of_request_sees_its_image() -> Result<()> {
             .respond()
     })?
     .text;
-    assert!(guided.to_lowercase().contains("blue"), "{guided}");
+    assert!(names_only(&guided, "blue"), "{guided}");
     Ok(())
 }
 
@@ -216,12 +233,29 @@ fn test_a_request_sees_all_its_images() -> Result<()> {
             .options(GenerationOptions::greedy())
             .respond()
     })?
-    .text
-    .to_lowercase();
-    assert!(
-        answer.contains("red") && answer.contains("blue"),
-        "{answer}"
-    );
+    .text;
+    assert!(names(&answer, "red") && names(&answer, "blue"), "{answer}");
+    Ok(())
+}
+
+// The same two images, both ways round: the answer has to follow the order.
+#[test]
+fn test_images_keep_their_order() -> Result<()> {
+    if !fm_bindings::supports_images() {
+        return Ok(());
+    }
+    let (red, blue) = (solid_bmp(RED), solid_bmp(BLUE));
+    for (images, colour) in [([&red, &blue], "red"), ([&blue, &red], "blue")] {
+        let answer = retrying(|| {
+            LanguageModelSession::new()?
+                .request("What colour is the first of these two images? Answer in one word.")
+                .images(&images.map(|image| Image::new(image)))
+                .options(GenerationOptions::greedy())
+                .respond()
+        })?
+        .text;
+        assert!(names_only(&answer, colour), "{colour} first: {answer}");
+    }
     Ok(())
 }
 
@@ -248,12 +282,12 @@ fn test_a_restored_session_still_sees_the_image() -> Result<()> {
         LanguageModelSession::from_transcript_json(&json)?
             .response("What colour filled the image? Answer in one word.")
     })?;
-    assert!(answer.to_lowercase().contains("green"), "{answer}");
+    assert!(names_only(&answer, "green"), "{answer}");
     Ok(())
 }
 
-// The two files differ only in their orientation, so the answers can differ
-// only if it is applied.
+// The two files differ only in their orientation, so both answers are right only
+// if it is applied.
 #[test]
 fn test_the_orientation_of_a_file_is_applied() -> Result<()> {
     if !fm_bindings::supports_images() {
@@ -261,7 +295,7 @@ fn test_the_orientation_of_a_file_is_applied() -> Result<()> {
     }
     // 6 shows the stored left side at the top, and 8 the stored right side.
     for (orientation, colour) in [(6, "red"), (8, "blue")] {
-        let image = red_blue_tiff(orientation);
+        let image = halves_tiff(orientation, [255, 0, 0, 255], [0, 0, 255, 255]);
         let answer = retrying(|| {
             LanguageModelSession::new()?
                 .request("What colour is the top half of this image? Answer in one word.")
@@ -269,10 +303,43 @@ fn test_the_orientation_of_a_file_is_applied() -> Result<()> {
                 .options(GenerationOptions::greedy())
                 .respond()
         })?
-        .text
-        .to_lowercase();
-        assert!(answer.contains(colour), "{orientation}: {answer}");
+        .text;
+        assert!(names_only(&answer, colour), "{orientation}: {answer}");
     }
+    Ok(())
+}
+
+// The file holds a blue image, then a red one that it marks as primary. It was
+// written with pillow-heif:
+// `blue.save(path, save_all=True, append_images=[red], primary_index=1)`.
+#[test]
+fn test_a_heic_file_sends_its_primary_image() -> Result<()> {
+    if !fm_bindings::supports_images() {
+        return Ok(());
+    }
+    let answer = colour_of(include_bytes!("fixtures/blue_then_primary_red.heic"))?;
+    assert!(names_only(&answer, "red"), "{answer}");
+    Ok(())
+}
+
+// A dark logo or text on a transparent background is lost if the model sees
+// that background as black.
+#[test]
+fn test_a_transparent_background_is_not_black() -> Result<()> {
+    if !fm_bindings::supports_images() {
+        return Ok(());
+    }
+    let image = halves_tiff(1, [255, 0, 0, 255], [0, 0, 0, 0]);
+    let answer = retrying(|| {
+        LanguageModelSession::new()?
+            .request("What colour is the right half of this image? Answer in one word.")
+            .images(&[Image::new(&image)])
+            .options(GenerationOptions::greedy())
+            .respond()
+    })?
+    .text;
+    println!("Transparent half: {answer}");
+    assert!(!names(&answer, "black"), "{answer}");
     Ok(())
 }
 
@@ -327,7 +394,7 @@ fn test_common_image_formats_decode() -> Result<()> {
     let mut failures = Vec::new();
     for (format, bytes) in &files {
         match colour_of(bytes) {
-            Ok(answer) if answer.contains("red") => {}
+            Ok(answer) if names_only(&answer, "red") => {}
             Ok(answer) => failures.push(format!("{format}: answered {answer}")),
             Err(error) => failures.push(format!("{format}: {error:?}")),
         }

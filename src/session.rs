@@ -95,8 +95,8 @@ pub struct Usage {
 ///
 /// - [`response()`](Self::response) - Blocking response (waits for completion)
 /// - [`stream_response()`](Self::stream_response) - Streaming response
-/// - [`request()`](Self::request) - A request with generation options, a JSON
-///   schema, or a [`CancellationToken`]
+/// - [`request()`](Self::request) - A request with images, generation options, a
+///   JSON schema, or a [`CancellationToken`]
 ///
 /// Every request blocks the calling thread until it ends. A session answers
 /// one request at a time. A request made while another one runs on the same
@@ -226,7 +226,7 @@ impl LanguageModelSession {
     ///
     /// This restores a previous session state, including the original instructions
     /// and full conversation history. Use this to resume conversations across
-    /// app launches.
+    /// app launches. A transcript with images needs macOS 27 or iOS 27.
     ///
     /// # Errors
     ///
@@ -431,7 +431,8 @@ impl<'a> Request<'a> {
     /// better cropped into several images.
     ///
     /// The images are decoded on the calling thread before the request starts,
-    /// and before it waits for an earlier request on the session.
+    /// and before it waits for an earlier request on the session. A cancel
+    /// waits for the image being decoded.
     ///
     /// They stay in the session's transcript, so later requests can refer to
     /// them, and [`transcript_json`](LanguageModelSession::transcript_json)
