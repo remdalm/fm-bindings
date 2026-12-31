@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.0] - Unreleased
+
+### Added
+
+- **Images**: `Request::images` sends pictures with a prompt, from the bytes of image files (PNG, JPEG, HEIC, and the other formats the system reads), to `respond`, `stream`, and a request with a JSON schema; it needs SDK 27 and macOS 27 or iOS 27, which `supports_images()` reports. The session's transcript, and so `transcript_json()`, keeps the pictures
+
 ## [0.2.0] - 2026-12-30
 
 ### Added

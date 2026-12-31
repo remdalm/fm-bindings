@@ -24,6 +24,7 @@ pub mod status {
     pub const UNSUPPORTED_TRANSCRIPT_CONTENT: i32 = 13;
     pub const TRANSCRIPT_MUTATION_WHILE_RESPONDING: i32 = 14;
     pub const INVALID_SCHEMA: i32 = 15;
+    pub const INVALID_INPUT: i32 = 16;
     pub const UNSUPPORTED_OS: i32 = 17;
 }
 
@@ -88,6 +89,9 @@ unsafe extern "C" {
     /// was built with an SDK before 26.4.
     pub fn fm_context_size() -> i64;
 
+    /// Whether the bridge's SDK, the OS, and the on-device model take images.
+    pub fn fm_supports_images() -> bool;
+
     /// Counts the tokens of `text` (a `token_count_kind`), and reports once
     /// through `on_count`, possibly on another thread.
     pub fn fm_token_count(
@@ -99,6 +103,17 @@ unsafe extern "C" {
 
     /// A new request handle, owned by the caller until `fm_request_release`.
     pub fn fm_request_create() -> *mut c_void;
+
+    /// Decodes an encoded image, copying its bytes, and adds it to the prompt
+    /// of a request that has not started, after the images added before it.
+    /// Returns a `status`, with a description of a failure in `out_message`
+    /// that the caller frees with `fm_free_string`.
+    pub fn fm_request_add_image(
+        request: *mut c_void,
+        bytes: *const u8,
+        len: usize,
+        out_message: *mut *mut c_char,
+    ) -> i32;
 
     /// Cancels a request. A request cancelled before it starts never starts.
     pub fn fm_request_cancel(request: *mut c_void);

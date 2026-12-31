@@ -25,6 +25,7 @@ Some features depend on the SDK the crate is built with, which `build.rs` reads 
 | `context_size()` | 26.4 | 26.0 |
 | `prompt_token_count()`, `instructions_token_count()` | 26.4 | 26.4 |
 | `Response::usage` (not for a streamed request), context sizes in `ExceededContextWindowSize`, the 27 error kinds (`Timeout`, `UnsupportedCapability`, ...) | 27.0 | 27.0 |
+| Images (`Request::images`, `supports_images()`) | 27.0 | 27.0 |
 
 The build script reads the SDK only when it runs. It reruns on its own when `SDKROOT` or `DEVELOPER_DIR` changes, or when an update of Xcode.app replaces the SDK version it built against. After a Command Line Tools update, or `xcode-select` to another Xcode, run `cargo clean -p fm-bindings`. A bridge built with an older SDK than the app links against keeps the older features: on a 27 OS, for example, the 27 error types then come back as `ErrorKind::Unknown`. The script reports the SDK and the features it found as a build warning, which Cargo shows for a path dependency, or with `cargo build -vv`.
 
@@ -55,6 +56,7 @@ For more examples, see the [examples](./examples) directory.
 - **Streaming responses** - Real-time streaming with `stream_response()`, as `StreamEvent`s that always add up to the returned text
 - **Generation options** - Greedy, top-k, or top-p sampling with a seed, temperature, and a response-token limit
 - **Guided generation** - Output constrained to a JSON schema
+- **Images** - Pictures sent with a prompt, on a 27 OS
 - **Guardrails** - The default guardrails, or permissive content transformations for text output
 - **Cancellation** - A `CancellationToken` cancels a request from any thread, before or during it; a request cancelled before it returns fails with `ErrorKind::Cancelled`
 - **System instructions and history** - Configure model behavior and continue a conversation from typed history
@@ -124,6 +126,24 @@ A request whose token is cancelled before it returns fails with `ErrorKind::Canc
 
 `GenerationOptions::maximum_response_tokens` stops the response without saying so: a cut response looks complete.
 
+### Images
+```rust
+use fm_bindings::Image;
+
+if fm_bindings::supports_images() {
+    let photo = std::fs::read("fridge.jpg")?;
+    let response = session
+        .request("List all food items in this photo.")
+        .images(&[Image::new(&photo)])
+        .respond()?;
+    println!("{}", response.text);
+}
+```
+
+`Image` takes the bytes of an image file (PNG, JPEG, HEIC, and the other formats the system reads). Before macOS 27 or iOS 27, or with a bridge built with an SDK before 27, the request fails with `ErrorKind::UnsupportedOs`; bytes that do not decode fail with `ErrorKind::InvalidInput`. Transparent parts are sent as white. The on-device model describes scenes and reads large text, and is unreliable for small or dense text: crop a page into several images, or use OCR. The session's transcript keeps the images, so `transcript_json()` contains your users' pictures and grows with them, and such a transcript needs a 27 OS to restore.
+
+On macOS 27, a request with images now and then fails inside the framework, with `ErrorKind::Unknown` and `ModelManagerError Code=1001` in `Error::detail()`: be ready to send it again after a pause, more than once if needed. It happens more often while other sessions answer text requests, which can also make the request take many times longer.
+
 ### History and Guardrails
 ```rust
 use fm_bindings::{Guardrails, HistoryEntry, SessionConfig};
@@ -156,6 +176,7 @@ For complete examples, see the [examples](./examples) directory:
 - [`stream_response.rs`](./examples/stream_response.rs) - Streaming responses
 - [`transcript_persistence.rs`](./examples/transcript_persistence.rs) - Save/restore sessions
 - [`guided_generation.rs`](./examples/guided_generation.rs) - Greedy, schema-guided generation with cancellation
+- [`describe_image.rs`](./examples/describe_image.rs) - An image sent with a prompt
 
 ## Error Handling
 

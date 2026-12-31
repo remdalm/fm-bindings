@@ -9,8 +9,9 @@
 //   `tokenCount(for:)` (SDK 26.4 or later).
 // - FM_SDK_27: the SDK declares the 27.0 error types (`LanguageModelError`,
 //   `LanguageModelSession.Error`, `SystemLanguageModel.Error`,
-//   `GeneratedContent.ParsingError`), `Response.usage`, and the
-//   back-deployed `GenerationOptions.samplingMode` (SDK 27 or later).
+//   `GeneratedContent.ParsingError`), `Response.usage`, `Attachment`,
+//   `SystemLanguageModel.capabilities`, and the back-deployed
+//   `GenerationOptions.samplingMode` (SDK 27 or later).
 //
 // Request contract (mirrored in src/ffi.rs and src/session.rs):
 // - Rust creates an `FMRequest` with `fm_request_create` before it starts a
@@ -24,8 +25,10 @@
 //   never uses `PrivateCloudComputeLanguageModel`, another `LanguageModel`, or a
 //   dynamic profile, so no request leaves the device.
 
+import CoreGraphics
 import Foundation
 import FoundationModels
+import ImageIO
 
 // MARK: - Status codes (keep in step with `ffi::status` in src/ffi.rs)
 
@@ -46,6 +49,7 @@ private enum StatusCode: Int32 {
     case unsupportedTranscriptContent = 13
     case transcriptMutationWhileResponding = 14
     case invalidSchema = 15
+    case invalidInput = 16
     case unsupportedOS = 17
     case unknown = 255
 }
@@ -79,6 +83,18 @@ public func fm_context_size() -> Int64 {
     #else
     return -1
     #endif
+}
+
+/// Whether the on-device model takes images: never with an SDK or an OS before
+/// 27.0.
+@_cdecl("fm_supports_images")
+public func fm_supports_images() -> Bool {
+    #if FM_SDK_27
+    if #available(macOS 27.0, iOS 27.0, visionOS 27.0, *) {
+        return SystemLanguageModel.default.capabilities.contains(.vision)
+    }
+    #endif
+    return false
 }
 
 // MARK: - Callback plumbing
@@ -185,6 +201,20 @@ private final class FMRequest: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
     private var task: Task<Void, Never>?
+    private var promptImages: [CGImage] = []
+
+    /// The images of the request's prompt, in the order Rust added them.
+    var images: [CGImage] {
+        lock.lock()
+        defer { lock.unlock() }
+        return promptImages
+    }
+
+    func add(_ image: CGImage) {
+        lock.lock()
+        defer { lock.unlock() }
+        promptImages.append(image)
+    }
 
     /// Starts `operation` in a detached task, unless the request was cancelled
     /// first. Returns false, and starts nothing, if it was.
@@ -226,6 +256,141 @@ public func fm_request_cancel(requestPtr: UnsafeMutableRawPointer) {
 @_cdecl("fm_request_release")
 public func fm_request_release(requestPtr: UnsafeMutableRawPointer) {
     Unmanaged<FMRequest>.fromOpaque(requestPtr).release()
+}
+
+// MARK: - Images
+
+/// The longest side, in pixels, of an image the framework receives. It scales
+/// images down itself, but its transcript keeps them at the size it was given.
+private let maximumImageSide = 2048
+
+/// The most pixels an image file may declare. Decoding takes memory for each
+/// of them, however small the file is.
+private let maximumImagePixels = 150_000_000
+
+/// Why `decodeImage` refused an image.
+private struct ImageRefusal: Error {
+    let message: String
+}
+
+/// The main image in `data`, upright and at most `maximumImageSide` long: the
+/// one a HEIC file marks as primary, or the first of any other format. The
+/// bridge decodes images itself because `Attachment(imageURL:)` cannot report a
+/// file it cannot read.
+private func decodeImage(_ data: Data) throws -> CGImage {
+    let undecodable = ImageRefusal(message: "the image does not decode")
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+        throw undecodable
+    }
+    let index = CGImageSourceGetPrimaryImageIndex(source)
+    guard
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+        let width = properties[kCGImagePropertyPixelWidth] as? Int,
+        let height = properties[kCGImagePropertyPixelHeight] as? Int,
+        width > 0, height > 0
+    else {
+        throw undecodable
+    }
+    // Divided, because the product of two declared sizes can overflow.
+    guard width <= maximumImagePixels / height else {
+        throw ImageRefusal(message: "the image has more than \(maximumImagePixels) pixels")
+    }
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: maximumImageSide,
+        // Decodes now, not when the framework first draws the image.
+        kCGImageSourceShouldCacheImmediately: true,
+    ]
+    guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary)
+    else {
+        throw undecodable
+    }
+    // A file that is cut short can still give an image, with its missing part
+    // blank, and ImageIO's status then calls it complete, so it is not checked.
+    guard let opaque = drawnOnWhite(image) else {
+        throw ImageRefusal(message: "the image cannot be drawn")
+    }
+    return opaque
+}
+
+/// `image` on a white background if it can have transparent parts, which the
+/// model would see as black, dark text on them included. Nil if there is no
+/// memory for the copy.
+private func drawnOnWhite(_ image: CGImage) -> CGImage? {
+    switch image.alphaInfo {
+    case .none, .noneSkipFirst, .noneSkipLast:
+        return image
+    default:
+        break
+    }
+    // SDK 27.3 deprecates this initializer for one that takes a `CGBitmapInfo`,
+    // which the older SDKs do not have.
+    guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+        let context = CGContext(
+            data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: colorSpace, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    else {
+        return nil
+    }
+    let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+    context.setFillColor(gray: 1, alpha: 1)
+    context.fill(bounds)
+    context.draw(image, in: bounds)
+    return context.makeImage()
+}
+
+/// Decodes the `count` bytes of an image file and adds the image to a request
+/// that has not started. Returns a status and, for a failure, a description in
+/// `outMessage` that the caller frees with `fm_free_string`.
+@_cdecl("fm_request_add_image")
+public func fm_request_add_image(
+    requestPtr: UnsafeMutableRawPointer,
+    bytes: UnsafePointer<UInt8>,
+    count: Int,
+    outMessage: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> Int32 {
+    func refuse(_ status: StatusCode, _ message: String) -> Int32 {
+        outMessage?.pointee = copyCString(message)
+        return status.rawValue
+    }
+    #if FM_SDK_27
+    guard #available(macOS 27.0, iOS 27.0, visionOS 27.0, *) else {
+        return refuse(.unsupportedOS, "Images need macOS 27 or iOS 27")
+    }
+    guard fm_supports_images() else {
+        return refuse(.unsupportedCapability, "The on-device model does not take images")
+    }
+    do {
+        // A Rust thread has no autorelease pool of its own.
+        let image = try autoreleasepool {
+            try decodeImage(Data(bytes: bytes, count: count))
+        }
+        Unmanaged<FMRequest>.fromOpaque(requestPtr).takeUnretainedValue().add(image)
+        return StatusCode.ok.rawValue
+    } catch {
+        let refusal = error as? ImageRefusal
+        return refuse(.invalidInput, refusal?.message ?? String(describing: error))
+    }
+    #else
+    return refuse(.unsupportedOS, "Images need a bridge built with SDK 27 or later")
+    #endif
+}
+
+/// The prompt of a request with images: its text, then the images. Nil for a
+/// request without any, which sends its text as a `String`. A request has
+/// images only where `fm_request_add_image` accepted them.
+private func makeImagePrompt(_ text: String, images: [CGImage]) -> Prompt? {
+    #if FM_SDK_27
+    if #available(macOS 27.0, iOS 27.0, visionOS 27.0, *), !images.isEmpty {
+        let attachments: [Attachment<ImageAttachmentContent>] = images.map { Attachment($0) }
+        return Prompt {
+            text
+            attachments
+        }
+    }
+    #endif
+    return nil
 }
 
 // MARK: - Error mapping
@@ -505,7 +670,10 @@ public func fm_session_create_from_transcript_json(
 ) -> UnsafeMutableRawPointer? {
     let json = String(cString: transcriptJson)
     do {
-        let transcript = try JSONDecoder().decode(Transcript.self, from: Data(json.utf8))
+        // A Rust thread has no autorelease pool, and a transcript can hold images.
+        let transcript = try autoreleasepool {
+            try JSONDecoder().decode(Transcript.self, from: Data(json.utf8))
+        }
         let session = LanguageModelSession(
             model: makeModel(guardrails: guardrails),
             tools: [],
@@ -577,7 +745,10 @@ public func fm_session_transcript_json(
 ) -> UnsafeMutablePointer<CChar>? {
     let session = Unmanaged<LanguageModelSession>.fromOpaque(sessionPtr).takeUnretainedValue()
     do {
-        let data = try JSONEncoder().encode(session.transcript)
+        // A Rust thread has no autorelease pool, and a transcript can hold images.
+        let data = try autoreleasepool {
+            try JSONEncoder().encode(session.transcript)
+        }
         guard let json = String(data: data, encoding: .utf8) else {
             outMessage?.pointee = copyCString("The transcript did not encode as UTF-8")
             return nil
@@ -625,6 +796,7 @@ public func fm_session_respond(
     let session = Unmanaged<LanguageModelSession>.fromOpaque(sessionPtr).takeUnretainedValue()
     let request = Unmanaged<FMRequest>.fromOpaque(requestPtr).takeUnretainedValue()
     let promptText = String(cString: prompt)
+    let imagePrompt = makeImagePrompt(promptText, images: request.images)
     let schemaText = jsonSchema.map { String(cString: $0) }
     let options = makeOptions(
         samplingMode: samplingMode, topK: topK, probabilityThreshold: probabilityThreshold,
@@ -647,16 +819,31 @@ public func fm_session_respond(
                 } catch {
                     throw BridgeError.invalidSchema(String(describing: error))
                 }
-                let response = try await session.respond(
-                    to: promptText,
-                    schema: schema,
-                    includeSchemaInPrompt: includeSchemaInPrompt,
-                    options: options
-                )
+                let response =
+                    if let imagePrompt {
+                        try await session.respond(
+                            to: imagePrompt,
+                            schema: schema,
+                            includeSchemaInPrompt: includeSchemaInPrompt,
+                            options: options
+                        )
+                    } else {
+                        try await session.respond(
+                            to: promptText,
+                            schema: schema,
+                            includeSchemaInPrompt: includeSchemaInPrompt,
+                            options: options
+                        )
+                    }
                 text = response.content.jsonString
                 usage = usageOf(response)
             } else {
-                let response = try await session.respond(to: promptText, options: options)
+                let response =
+                    if let imagePrompt {
+                        try await session.respond(to: imagePrompt, options: options)
+                    } else {
+                        try await session.respond(to: promptText, options: options)
+                    }
                 text = response.content
                 usage = usageOf(response)
             }
@@ -705,6 +892,7 @@ public func fm_session_stream(
     let session = Unmanaged<LanguageModelSession>.fromOpaque(sessionPtr).takeUnretainedValue()
     let request = Unmanaged<FMRequest>.fromOpaque(requestPtr).takeUnretainedValue()
     let promptText = String(cString: prompt)
+    let imagePrompt = makeImagePrompt(promptText, images: request.images)
     let options = makeOptions(
         samplingMode: samplingMode, topK: topK, probabilityThreshold: probabilityThreshold,
         hasSeed: hasSeed, seed: seed, hasTemperature: hasTemperature, temperature: temperature,
@@ -716,7 +904,12 @@ public func fm_session_stream(
             try await waitUntilIdle(session)
             try Task.checkCancellation()
             entriesBefore = session.transcript.count
-            let stream = session.streamResponse(to: promptText, options: options)
+            let stream =
+                if let imagePrompt {
+                    session.streamResponse(to: imagePrompt, options: options)
+                } else {
+                    session.streamResponse(to: promptText, options: options)
+                }
             var delivered = ""
             var latest = ""
             for try await snapshot in stream {

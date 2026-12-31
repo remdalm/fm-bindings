@@ -78,7 +78,8 @@ pub enum ErrorKind {
     InvalidSchema,
     /// The transcript JSON did not decode as a `Transcript`.
     InvalidTranscript,
-    /// An argument was invalid, for example a string with a NUL byte.
+    /// An argument was invalid, for example a string with a NUL byte or an
+    /// image that does not decode.
     InvalidInput,
     /// The operation needs a newer OS, or a bridge built with a newer SDK.
     UnsupportedOs,
